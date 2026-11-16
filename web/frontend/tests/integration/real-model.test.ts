@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { factorCatalogue } from "../../lib/contracts";
+import { privacyNoticeCheckbox, privacyNoticeContinue, privacyNoticeTitle } from "../../components/PrivacyNotice";
 
 // Backend chạy độc lập từ web/ (python -m backend), không cần thư mục gốc của project.
 const webRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -66,6 +67,11 @@ test("actual pinned model: five MIME cases through Python, Next proxy and browse
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
   t.after(() => browser.close());
   const page = await browser.newPage(); await page.goto(web);
+  // Xác nhận thông báo quyền riêng tư (hiện ở mỗi lần tải trang) trước khi dùng trang.
+  const notice = page.getByRole("dialog", { name: privacyNoticeTitle });
+  await notice.getByRole("checkbox", { name: privacyNoticeCheckbox }).check();
+  await notice.getByRole("button", { name: privacyNoticeContinue }).click();
+  await notice.waitFor({ state: "detached" });
   assert.match(await page.getByRole("note").innerText(), /phishing detection accuracy has not been independently established/);
   const labelText: Record<string, string> = { legit: "Legit", phishing: "Phishing", spam_or_phishing: "Spam / phishing" };
   const samples = new URL("../../../backend/samples/", import.meta.url);

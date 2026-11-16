@@ -11,7 +11,7 @@ sources:
   - ../spec/brownfield-and-evidence.md
   - ../IAP_Web_Application_Plan.md
   - imports/graph-iap419t.png
-updated: 2026-10-06
+updated: 2026-11-16
 ---
 
 # PhishingEmailDetection — Experience Draft
@@ -40,6 +40,7 @@ Use short English sentences stating what happened and the next action. Label res
 | Upload | “Drop one .eml file here” / “Choose file” |
 | File helper | “One .eml file. Maximum size: {configured limit}, including attachments.” |
 | Before Analyze | “Selecting a file does not send it. Select Analyze to send this email to the analysis server.” |
+| Privacy notice (blocking dialog) | Title “Privacy notice”; body “Your .eml file is sent to the analysis server only. It is processed in memory to produce the result and then discarded: emails are not saved, logged or shared. Links, images and attachments in the email are never opened or run. Do not upload emails you are not permitted to share.”; checkbox “I understand”; button “Continue”. Approved verbatim on 2026-11-16 (`_bmad-output/implementation-artifacts/spec-web-privacy-notice.md`). |
 | Explanation heading | “What the model relied on” |
 | Explanation notice | “These factors describe how the model reached this result. They are not proof that the email is safe or malicious.” |
 | Factor direction | “Toward {positive label}” / “Toward Legit” |
@@ -47,6 +48,8 @@ Use short English sentences stating what happened and the next action. Label res
 | Provisional bias note | “Known dataset bias” (Q9) |
 
 Retention copy is conditional on verified enforcement: “Files are processed temporarily. Results are kept only for this browser session.” This is the **source-required target**, not a verified privacy promise; validate cleanup/logging/session behavior before publishing it. Do not claim processing is local-only.
+
+The privacy-notice copy above is the only published retention statement; the older target copy (“Files are processed temporarily…”) is not published. Its claims were verified in code on 2026-11-16 for the local loopback deployment only and must be re-verified before any other deployment: the Next.js proxy and the Python supervisor hold the upload in memory and the child parses it in memory (no temporary files or spools), the backend runs without access logs and never logs email content, and feature extraction never fetches links or images or runs attachments (macros are parsed statically by olevba). Add no consent or legal wording beyond the approved copy.
 
 ## Component Patterns
 
@@ -60,13 +63,14 @@ Visual tokens resolve to DESIGN.md; matching component names are deliberate. New
 | file-controls | **[ASSUMPTION A5]** Change file opens picker; Remove file clears selection/result/error to no-file. Available while idle; disabled during the active request. |
 | analyze-button | Enabled only for a locally suitable selection; one activation starts one attempt and clears prior output. Disabled immediately during analyzing; label “Analyzing…”. |
 | privacy-note | Visible before submission; distinguish selection from server transmission and verified retention policy. |
+| privacy-notice | Blocking modal dialog shown on every page load (reload and new tabs included) before the page can be used. The rest of the page is inert; no close button and Escape does not dismiss. Continue is enabled only while “I understand” is ticked and closes the dialog. Labelled by its title and described by its body; initial focus on the checkbox, Tab/Shift+Tab kept on dialog controls, focus then moves to the first page control. The acknowledgement is not remembered (user decision, 2026-11-16). Adds no `role="note"`; the existing notes stay unchanged. |
 | status-result-area | Text state announced when changed; success requires completed status and a valid `legit|phishing` label. Progress uses indeterminate activity only. Error contains no label, factors, score or old result. |
 | explanation-list | **[ASSUMPTION A5]** Inside status-result-area after the label, only in success. Heading, notice, then an ordered list of 1–5 factors in response order; each item states display text, direction and strength in words plus a decorative relative bar (`aria-hidden`). Not interactive: no tooltip, expansion or raw value. Only the label is announced; factors are read in normal reading order. Absent when the response has no explanation. |
 | recovery-actions | Choose another file for unsuitable input; Retry only for retained suitable files and when bounded service policy permits. No automatic retry loop. |
 
 ## State Patterns
 
-Exactly **five top-level states**. Success variants and analyzing phases do not add states.
+Exactly **five top-level states**. Success variants and analyzing phases do not add states. The privacy-notice is not a sixth state: it is a blocking overlay shown on each page load before the no-file state becomes usable.
 
 | State | Text/content | Action and result integrity |
 | --- | --- | --- |
@@ -102,7 +106,7 @@ Generic failure covers unmapped errors. Use readable mapped copy, not stacktrace
 
 Capture request identity and filename at start. Suppress responses after timeout, replacement, removal or a newer attempt; an obsolete response cannot become the current success. Clear output before every retry; prevent overlapping attempts. No Cancel action or promise of server cancellation is proposed.
 
-Do not render email HTML, execute scripts, open links/attachments or fetch tracking images. Result/selection memory is transient; no local storage/server history is required. Browser refresh starts at no-file **[ASSUMPTION A5]**. Public access/rate policy belongs to deployment decisions, not a new login flow.
+Do not render email HTML, execute scripts, open links/attachments or fetch tracking images. Result/selection memory is transient; no local storage/server history is required. The privacy-notice acknowledgement is not stored either: nothing is written to cookies, localStorage or sessionStorage. Browser refresh starts at no-file **[ASSUMPTION A5]**. Public access/rate policy belongs to deployment decisions, not a new login flow.
 
 ## Accessibility Floor
 
@@ -110,7 +114,7 @@ Text labels rather than color alone are confirmed. Additional rules are **[ASSUM
 
 - Label native input and buttons; tab order follows page composition. Visible focus uses `{colors.focus}`; controls use `{spacing.control-min}` as the proposed minimum target size.
 - Announce progress and final label politely; announce errors once as alerts. Mark the status area busy during analyzing. Do not repeatedly announce an unchanged pending message.
-- Keep focus predictable after activation; retain Analyze focus through pending/completion where practical. If a disabled/removed control loses focus, move it to the status area. Do not trap focus.
+- Keep focus predictable after activation; retain Analyze focus through pending/completion where practical. If a disabled/removed control loses focus, move it to the status area. Do not trap focus, except in the blocking privacy-notice dialog, which keeps focus on its controls until acknowledged and then moves it to the first page control.
 - Ensure filename/size, selected state, disabled actions and result identity are available to screen readers.
 - Honor reduced motion with static progress text; support keyboard-only use, text resizing/zoom and phone widths without horizontal page scroll. Contrast targets live in DESIGN.md.
 

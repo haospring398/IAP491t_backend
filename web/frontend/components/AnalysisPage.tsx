@@ -4,6 +4,7 @@ import { AnalysisController, canStart, retryExplanation } from "@/lib/analysis-c
 import { policy, type AnalysisSuccess } from "@/lib/contracts";
 import { directionText, explanationHeading, explanationNotice, factorText, strengthText } from "@/lib/explanation";
 import Icon from "./Icon";
+import PrivacyNotice from "./PrivacyNotice";
 const phaseCopy = { unknown: "Analyzing...", starting: "Starting analysis service...", receiving: "Sending email...", processing: "Analyzing email..." };
 const labelCopy: Record<AnalysisSuccess["label"], string> = { legit: "Legit", spam_or_phishing: "Spam / phishing", phishing: "Phishing" };
 
@@ -15,9 +16,12 @@ export default function AnalysisPage() {
   const status = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [now, setNow] = useState(0);
+  // Thông báo quyền riêng tư hiện ở mỗi lần tải trang; trước khi xác nhận, toàn bộ trang bị inert.
+  const [acknowledged, setAcknowledged] = useState(false);
   const active = state.state === "analyzing";
   const retryNow = state.state === "error" ? Math.max(now, state.retryAt - policy.errors[state.code].retryAfterSeconds * 1000) : now;
   useEffect(() => () => controller.dispose(), [controller]);
+  useEffect(() => { if (acknowledged) picker.current?.focus(); }, [acknowledged]);
   useEffect(() => {
     if (state.state !== "error" || !state.file || state.retries >= policy.retry.maxRetries) return;
     function tick() { const current = Date.now(); setNow(current); if (current >= state.retryAt) clearInterval(timer); }
@@ -26,7 +30,7 @@ export default function AnalysisPage() {
   }, [state.state, state.file, state.retryAt, state.retries]);
   function openPicker() { if (!active && input.current) { input.current.value = ""; input.current.click(); } }
   function start() { if (controller.start()) status.current?.focus(); }
-  return <main className="analysis-main" data-state={state.state}>
+  return <><main className="analysis-main" data-state={state.state} inert={!acknowledged}>
     <header className="page-intro"><h1>Email analysis</h1><p>Choose one email, then select Analyze.</p></header>
     <p className="privacy-note" role="note">Local demo model: phishing detection accuracy has not been independently established.</p>
     <section className="analyzer-card" aria-label="Email analyzer">
@@ -62,5 +66,5 @@ export default function AnalysisPage() {
         {state.file ? <><button type="button" className="button button-secondary" disabled={!canStart(state, retryNow)} onClick={start}>Retry</button><p className="meta">{retryExplanation(state, retryNow)}</p></> : <button type="button" className="button button-secondary" aria-describedby="file-help" onClick={openPicker}>Choose another file</button>}
       </div></>}
     </div>
-  </main>;
+  </main>{!acknowledged && <PrivacyNotice onContinue={() => setAcknowledged(true)} />}</>;
 }

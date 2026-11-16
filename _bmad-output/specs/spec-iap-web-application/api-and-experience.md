@@ -22,7 +22,7 @@ Exactly five top-level states refine the original source terms:
 | success | Completed | Require completed status and a valid label; show that attempt's filename and exactly one label with equal neutral styling, followed by the AD-14 factors when present. |
 | error | Failed | Explain the cause, show no current or previous classification or factors, and offer replacement or permitted bounded Retry. |
 
-Selection is followed by an explicit Analyze action. Before it, explain that analysis sends the email to the server. Retention copy requires verified temporary-file cleanup, logging and browser-session behavior; do not claim local-only processing or label Legit as "Safe."
+Selection is followed by an explicit Analyze action. Before it, explain that analysis sends the email to the server. Retention copy requires verified temporary-file cleanup, logging and browser-session behavior; do not claim local-only processing or label Legit as "Safe." The blocking privacy notice in EXPERIENCE (approved copy, verified in code on 2026-11-16) is shown on every page load before the page can be used; it must be acknowledged with "I understand" and Continue, and the acknowledgement is not remembered.
 
 Sending, startup and processing appear only with reliable observations. AD-13 defines a separate authenticated status channel with transient active-request phases; otherwise show "Analyzing...". A status-poll failure cannot commit a label or fail the terminal POST. Never invent percentages, duration or hidden stages.
 
@@ -89,6 +89,7 @@ The initial manual-retry and deadline/reap profile lives in the spine's Consiste
 
 ## Privacy, authentication and concurrency
 
+- Privacy notice (2026-11-16): a blocking modal states only code-verified facts: the upload goes to the analysis server only, is processed in memory and discarded, is not saved, logged or shared, and its links, images and attachments are never opened or run. Verified in code for the local loopback deployment only (re-verify before any other deployment): the frontend proxy and Python supervisor buffer the body in memory, the child parses multipart in memory without spooling, uvicorn runs with access logs off and no email content is logged, and extraction fetches nothing and runs no attachment (olevba parses macros statically). The acknowledgement writes nothing to cookies or browser storage; the copy adds no consent or legal wording.
 - Uploads are transient, preferably RAM-backed within resource limits; clean parent-owned spools and IPC on every terminal path, plus abandoned spools at restart. Results stay in transient browser-session memory, with no local-storage or server-history requirement.
 - Logs/analytics exclude raw content, subject, sender, recipient, filename, labels and explanation factors. Allowed fields: request ID, bytes, duration, status and release ID; content digests are also excluded.
 - Uploaded HTML/scripts are neither rendered nor executed; URLs, attachments and tracking images are not opened/fetched. Feature extraction makes no DNS/WHOIS/remote attachment requests. Any future inspector needs processed safe text.

@@ -40,5 +40,13 @@ p { margin: 0 0 12px; overflow-wrap: anywhere; }
 .factor-name { font-weight: 600; }
 .factor-bar { display: block; height: 6px; margin-top: 4px; background: #e2e8f0; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
 .factor-bar > span { display: block; height: 100%; background: var(--secondary); }
-@media (max-width: 639px) { .analysis-main { width: calc(100% - 32px); padding-top: 32px; } .analyzer-card, .status-result-area { padding: 16px; } .drop-zone { padding: 16px; } .analyze-button { width: 100%; } }
+/* Privacy notice: blocking dialog over an inert page. */
+.privacy-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; padding: 16px; overflow-y: auto; background: rgb(15 23 42 / 0.6); }
+.privacy-dialog { width: min(560px, 100%); margin: auto; padding: 24px; background: #fff; border: 1px solid var(--border); border-radius: 12px; }
+.privacy-dialog h2 { margin: 0 0 12px; font-size: 20px; font-weight: 700; line-height: 1.3; color: var(--primary); }
+.privacy-check { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 4px 0 16px; font-weight: 600; cursor: pointer; }
+.privacy-check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.privacy-check input:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.privacy-continue { min-width: 160px; }
+@media (max-width: 639px) { .analysis-main { width: calc(100% - 32px); padding-top: 32px; } .analyzer-card, .status-result-area { padding: 16px; } .drop-zone { padding: 16px; } .analyze-button, .privacy-continue { width: 100%; } .privacy-dialog { padding: 16px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }

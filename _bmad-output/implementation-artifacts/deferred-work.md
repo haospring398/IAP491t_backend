@@ -73,3 +73,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-merge-upstream-v6-code.md`
   summary: Upstream robustness gaps: malspam zip NotImplementedError/EOFError, scratch ledger/raw-email store left on crash, predict_specialists KeyError on old BERT manifests, lone surrogate in str email
   evidence: All in byte-identical upstream code; low impact locally (no malspam data, no old specialist manifests in use).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-web-privacy-notice.md`
+  summary: Pin the backend facts behind the privacy notice (in-memory multipart with no spool, uvicorn access_log off, no content logging, no-logging proxy) with backend/frontend tests or an AGENTS.md pitfall, so a later change cannot silently make "not saved, logged or shared" false.
+  evidence: Verified in code on 2026-11-16 (web/backend/service.py _job bytearray, adapter.py multipart_email, __main__.py access_log=False, frontend lib/proxy.ts), but no test asserts them; e.g. switching to Starlette request.form() would spool uploads over 1 MB to disk. Fix touches backend tests and agent-context files, outside this story.

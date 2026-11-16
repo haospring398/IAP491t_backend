@@ -1,9 +1,17 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { policy } from "../../lib/contracts";
+import { privacyNoticeCheckbox, privacyNoticeContinue, privacyNoticeTitle } from "../../components/PrivacyNotice";
 const fixture = (name = "fixture.eml") => ({ name, mimeType: "message/rfc822", buffer: Buffer.from("From: fixture@example.test\r\nSubject: Test fixture\r\n\r\nExample body") });
 async function respond(route: Route, body: unknown, status = 200) {
   const id = route.request().headers()["x-request-id"];
   await route.fulfill({ status, contentType: "application/json", headers: { "X-Request-ID": id }, body: JSON.stringify(body) });
+}
+// Thông báo quyền riêng tư chặn trang ở mỗi lần tải; mọi test tương tác với trang phải xác nhận trước.
+async function acknowledge(page: Page) {
+  const dialog = page.getByRole("dialog", { name: privacyNoticeTitle });
+  await dialog.getByRole("checkbox", { name: privacyNoticeCheckbox }).check();
+  await dialog.getByRole("button", { name: privacyNoticeContinue }).click();
+  await expect(dialog).toHaveCount(0);
 }
 async function select(page: Page, name = "fixture.eml") { await page.locator("#email-file").setInputFiles(fixture(name)); }
 async function drop(page: Page, names: string[]) {
@@ -20,6 +28,7 @@ test.beforeEach(async ({ page }) => {
   }));
   await page.route("**/api/analysis-status?*", route => route.fulfill({ status: 503, contentType: "text/html", body: "fixture status unavailable" }));
   await page.goto("/");
+  await acknowledge(page);
 });
 test("initial/select/change/remove/refresh, picker cancellation, both neutral labels and no automatic upload", async ({ page }) => {
   let requests = 0;
@@ -107,6 +116,12 @@ test("browser timeout suppresses obsolete reply after a newer file attempt", asy
 });
 test("keyboard, phone, long filename and reduced-motion layout remain operable", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 700 }); await page.emulateMedia({ reducedMotion: "reduce" });
+  // Sau khi xác nhận thông báo, focus đã ở control đầu tiên của trang.
+  await expect(page.getByRole("button", { name: "Choose file", exact: true })).toBeFocused();
+  // Kiểm thứ tự Tab thật: bỏ focus rồi Tab phải tới "Choose file" đầu tiên. Chỉ blur() thì Chromium vẫn giữ
+  // điểm bắt đầu điều hướng tại nút vừa blur, nên click vào tiêu đề (không focus được) để đặt lại điểm đó lên đầu trang.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.locator("h1").click(); await expect(page.getByRole("button", { name: "Choose file", exact: true })).not.toBeFocused();
   await page.keyboard.press("Tab"); await expect(page.getByRole("button", { name: "Choose file", exact: true })).toBeFocused();
   const chooser = page.waitForEvent("filechooser"); await page.keyboard.press("Enter"); await (await chooser).setFiles(fixture("a".repeat(180) + ".eml"));
   await page.route("**/api/analyze", route => respond(route, { analysis_status: "completed", label: "legit" }));
@@ -170,4 +185,63 @@ test("a correlated observed processing phase is shown without widening the termi
   release();
   await expect(page.getByText("Result: Legit", { exact: true })).toBeVisible();
   await expect(page.locator(".status-result-area .filename")).toHaveText("observed.eml");
+});
+
+// Bản sao nguyên văn nội dung đã duyệt trong spec, để phát hiện mọi sai lệch của hằng hoặc của giao diện.
+const approvedCopy = {
+  title: "Privacy notice",
+  body: "Your .eml file is sent to the analysis server only. It is processed in memory to produce the result and then discarded: emails are not saved, logged or shared. Links, images and attachments in the email are never opened or run. Do not upload emails you are not permitted to share.",
+  checkbox: "I understand", button: "Continue",
+};
+test("privacy notice blocks a fresh tab until acknowledged, shows the approved copy exactly and stores nothing", async ({ context }) => {
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog", { name: approvedCopy.title });
+  const checkbox = dialog.getByRole("checkbox", { name: approvedCopy.checkbox });
+  const proceed = dialog.getByRole("button", { name: approvedCopy.button, exact: true });
+  await expect(dialog).toBeVisible(); await expect(dialog).toHaveAttribute("aria-modal", "true");
+  await expect(dialog).toHaveAccessibleName(approvedCopy.title); await expect(dialog).toHaveAccessibleDescription(approvedCopy.body);
+  expect(await dialog.getByRole("heading").textContent()).toBe(approvedCopy.title);
+  expect(await dialog.locator("p").textContent()).toBe(approvedCopy.body);
+  expect(await dialog.locator("label").textContent()).toBe(approvedCopy.checkbox);
+  expect(await proceed.textContent()).toBe(approvedCopy.button);
+  await expect(dialog.getByRole("button")).toHaveCount(1);
+  await expect(dialog.getByRole("note")).toHaveCount(0); await expect(page.getByRole("note")).toHaveCount(1);
+  await expect(checkbox).toBeFocused(); await expect(checkbox).not.toBeChecked(); await expect(proceed).toBeDisabled();
+  await expect(page.locator("main")).toHaveAttribute("inert", "");
+  // inert: focus bằng code vào nút trong main không có tác dụng (backdrop không liên quan tới phép thử này).
+  const pageButton = page.locator("main button").first();
+  await pageButton.evaluate(element => (element as HTMLElement).focus()); await expect(pageButton).not.toBeFocused();
+  await page.keyboard.press("Escape"); await expect(dialog).toBeVisible();
+  await checkbox.check(); await expect(proceed).toBeEnabled();
+  await checkbox.uncheck(); await expect(proceed).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await checkbox.check(); await proceed.click();
+  await expect(dialog).toHaveCount(0); await expect(page.locator("main")).not.toHaveAttribute("inert");
+  await expect(page.getByRole("button", { name: "Choose file", exact: true })).toBeFocused();
+  await expect(page.getByRole("note")).toHaveText("Local demo model: phishing detection accuracy has not been independently established.");
+  await expect(page.getByText("Selecting a file does not send it. Select Analyze to send this email to the analysis server.", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length }))).toEqual({ local: 0, session: 0 });
+  expect(await context.cookies()).toEqual([]);
+  await page.close();
+});
+test("privacy notice returns on reload and is keyboard-only operable with focus kept inside", async ({ page }) => {
+  await page.reload();
+  const dialog = page.getByRole("dialog", { name: privacyNoticeTitle });
+  const checkbox = dialog.getByRole("checkbox", { name: privacyNoticeCheckbox });
+  const proceed = dialog.getByRole("button", { name: privacyNoticeContinue, exact: true });
+  await expect(dialog).toBeVisible(); await expect(checkbox).not.toBeChecked(); await expect(proceed).toBeDisabled();
+  await expect(checkbox).toBeFocused();
+  for (const key of ["Tab", "Tab", "Shift+Tab", "Tab"]) { await page.keyboard.press(key); await expect(checkbox).toBeFocused(); }
+  await dialog.locator("p").click(); await expect(checkbox).toBeFocused();
+  await page.keyboard.press("Space"); await expect(checkbox).toBeChecked(); await expect(proceed).toBeEnabled();
+  await page.keyboard.press("Tab"); await expect(proceed).toBeFocused();
+  await page.keyboard.press("Tab"); await expect(checkbox).toBeFocused();
+  await page.keyboard.press("Shift+Tab"); await expect(proceed).toBeFocused();
+  await page.keyboard.press("Shift+Tab"); await expect(checkbox).toBeFocused();
+  await page.keyboard.press("Escape"); await expect(dialog).toBeVisible();
+  await page.keyboard.press("Shift+Tab"); await expect(proceed).toBeFocused();
+  await page.keyboard.press("Enter"); await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Choose file", exact: true })).toBeFocused();
 });

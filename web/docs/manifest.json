@@ -46,8 +46,8 @@
     {
       "source": "_bmad-output/specs/spec-iap-web-application/api-and-experience.md",
       "snapshot": "spec/api-and-experience.md",
-      "sourceSha256": "f094b9a9eec380cda02210a0c6432b583e474f8db0e5a8ba2ae92758d10486db",
-      "snapshotSha256": "991574cccf0ac24fe5b035748c7860c4b259901f78d52237fcd80b296e0844e6"
+      "sourceSha256": "e79f04056fd2526e82584a13198aa20dd25ac76c173337344992efa1c948dd06",
+      "snapshotSha256": "c9ba99280bd5e31e4d058f65a5b13a9a1cf2984f1c3e888b8b63eb5d17b2e6c7"
     },
     {
       "source": "_bmad-output/specs/spec-iap-web-application/brownfield-and-evidence.md",
@@ -154,8 +154,8 @@
     {
       "source": "_bmad-output/planning-artifacts/ux-designs/ux-PhishingEmailDetection-2026-10-05/EXPERIENCE.md",
       "snapshot": "ux/EXPERIENCE.md",
-      "sourceSha256": "82b5f5d39c3f0e0bfaf015147c4b949d8f7a13d970c21885d79da5402cb9b750",
-      "snapshotSha256": "f63e5f91e0c92c967d6cdff45c69d2bbed1396903f8d961cf2beb696baaf3b44"
+      "sourceSha256": "b4dd1a9253151a111198da70bde183127cfb16c4192e65666f42c6e690ba99cb",
+      "snapshotSha256": "aeb0c6fbf35c4428f68932ddcc1dfb2eeae8b7b4a8a42a00c9b18e882558002e"
     },
     {
       "source": "_bmad-output/planning-artifacts/ux-designs/ux-PhishingEmailDetection-2026-10-05/imports/graph-iap419t.png",
