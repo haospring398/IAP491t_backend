@@ -28,3 +28,6 @@ paper/
 # Cấu hình editor và log demo cục bộ
 .vscode/
 _bmad-output/implementation-artifacts/web-demo-local/
+
+# Dữ liệu bên ngoài tải về (dataset E-PhishGen...): không commit
+/external/

@@ -27,9 +27,13 @@ PhishingEmailDetection/
 ├── benchmark_pipeline.py     # đo tốc độ cache tiền xử lý
 ├── download_nazario.py       # tải corpus Nazario về Dataset/phishing/
 ├── download_malspam.py       # tải malspam (zip có mật khẩu) về Dataset/malspam/
+├── download_ephishgen.py     # tải + kiểm dataset của bài E-PhishGen về external/ephishgen/ (git bỏ qua)
+├── ephishgen_baseline.py     # bộ phát hiện TF-IDF × {LR, NB, RF, SVM, MLP} của E-PhishGen (viết lại)
+├── replicate_ephishgen.py    # tái lập bảng 2 của E-PhishGen trên dataset của tác giả (8×8×5 model×5 seed)
+├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -455,6 +459,89 @@ $F = "runs/2026-11-08_features_v6"; $O = "runs/2026-11-09_dataset_ablation"
     - Họ tấn công (`attack_family`) là heuristic của `load_data.py`, không phải nhãn gốc của dataset. Tổng khoảng 6.373
       dòng XSS theo heuristic khác với 4.716 mẫu XSS trong Table 2 của bài báo (theo số liệu nhóm đọc từ bài báo).
       Không báo cáo con số heuristic như số mẫu XSS thật.
+
+## Tái lập baseline E-PhishGen (`replicate_ephishgen.py`)
+
+Bước 1a của kế hoạch benchmark (spec `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`):
+trước khi đưa các bộ phát hiện TF-IDF × {LR, NB, RF, SVM, MLP} của E-PhishGen (Pajola et al., ACM AISec '25,
+arXiv 2509.01791v2) sang split của IAP (bước 1b, hoãn trong `deferred-work.md`), chạy lại chúng trên chính 8 dataset
+của tác giả và so F1 trung bình từng ô với bảng 2 của bài báo. Đây **không** phải so sánh với IAP và không đọc dữ liệu
+IAP. Tác giả không công bố trọng số; repo [pajola/e-phishGen](https://github.com/pajola/e-phishGen) (commit
+`3ff53fb`) không có LICENSE nên `ephishgen_baseline.py` là bản viết lại theo hành vi của `Models/ML_5seed.ipynb`,
+không chép mã nguồn:
+
+- Làm sạch text: chữ thường, bỏ `http\S+|www\S+`, chỉ giữ `[a-z\s]`, bỏ `ENGLISH_STOP_WORDS` của sklearn, Porter stem
+  (nltk). 6 feature số tính từ subject/text thô: độ dài subject, độ dài text, số `!`, số từ viết hoa (dài hơn 1 ký
+  tự), số `http(s)://`, số ký tự `#$%^&*`.
+- Lọc như notebook: nhãn số, subject và text là chuỗi khác rỗng, bỏ trùng theo (subject, text); chỉ nhận dataset có
+  đủ hai lớp, ít nhất 100 dòng và ít nhất 20 dòng mỗi lớp (dataset không đạt được ghi là skipped, run vẫn chạy tiếp).
+- Split stratified 70/30 bằng `train_test_split` với seed 7, 28, 42, 95, 450. NB dùng TF-IDF subject (2000) + text
+  (5000), bigram, `min_df=0.01`, `max_df=0.9`, sublinear, `norm=None`; các model khác dùng TF-IDF `norm="l2"` cộng
+  `StandardScaler` trên 6 feature số. Siêu tham số đúng `load_models(seed)`, kể cả `SVC(kernel="linear", C=0.05)`;
+  dự đoán bằng `predict()` (ngưỡng 0,5).
+
+```powershell
+.venv/Scripts/python.exe download_ephishgen.py          # tải zip (~314 MB) từ mega.nz, kiểm meta-MAC + SHA-256, giải nén 8 CSV
+.venv/Scripts/python.exe replicate_ephishgen.py --data external/ephishgen/datasets_ML --output runs/2026-11-23_ephishgen_replication --jobs 2
+```
+
+- `download_ephishgen.py` giải mã AES-CTR trong lúc tải, kiểm meta-MAC của mega và SHA-256 ghim
+  (`e1c1727f…`, 313.890.079 byte), chỉ giải nén `datasets/datasets_ML/*.csv` (tên được lọc) vào
+  `external/ephishgen/datasets_ML/` và ghi hash từng CSV vào `external/ephishgen/manifest.json`. Zip đã có thì chỉ kiểm
+  lại, không gửi request; hash sai thì từ chối và yêu cầu xoá file. `--from-zip <zip>` dùng zip tải sẵn (vẫn kiểm đủ).
+  `external/` bị git bỏ qua.
+- nltk là phụ thuộc **tạm thời**, cố ý không thêm vào `requirements.txt` (file này giữ nguyên byte như upstream).
+  Thiếu nltk thì script báo lỗi nêu rõ và thoát mã 3; cài bằng `.venv/Scripts/python.exe -m pip install nltk`.
+- `--jobs N` (mặc định 2 trên máy từ 8 nhân) chạy song song các job (dataset train, seed); TREC (86 nghìn dòng train,
+  SVC tuyến tính chậm nhất) được xếp trước. Mỗi worker giữ toàn bộ 8 dataset đã làm sạch, cộng TF-IDF bigram và
+  Random Forest 300 cây khi train TREC, nên giảm `--jobs` nếu máy thiếu RAM: trên máy 15,7 GB này mỗi worker đã giữ
+  khoảng 2,2 GB trước khi train, 4 worker làm cạn RAM, nên mặc định giới hạn ở 2 (run tham chiếu cũng dùng `--jobs 2`). `--datasets` (tên file hoặc tên bài báo)
+  và `--seeds` chỉ dùng để thử nhanh.
+- Mỗi job ghi `jobs/<dataset>__seed<k>.csv` (+ `.json` thời gian) nguyên tử; chạy lại cùng lệnh thì bỏ qua job đã
+  xong. `run_config.json` khoá seed, dataset (kèm SHA-256 từng CSV), hash `replicate_ephishgen.py` và
+  `ephishgen_baseline.py`, phiên bản thư viện: khác bất kỳ thứ nào thì từ chối, phải dùng `--output` mới. File `lock`
+  chặn hai tiến trình cùng thư mục. Không lưu model, chỉ lưu điểm.
+
+Kết quả trong `runs/<...>/`:
+
+| File | Nội dung |
+| --- | --- |
+| `results_raw.csv` | Mỗi (trained_on, tested_on, model, seed): accuracy, precision, recall, F1, TN/FP/FN/TP |
+| `f1_matrix_<LR\|NB\|RF\|SVM\|MLP>.csv` | F1 trung bình 5 seed, hàng = dataset train, cột = dataset test, cột `average_drop` = đường chéo trừ trung bình ngoài chéo (cùng định nghĩa với bài báo) |
+| `comparison_to_paper.csv` | Mọi ô bảng 2 của 5 model ML: F1 bài báo, mean/std (ddof=1) của chúng tôi, `delta` = ours − paper, `flag` khi \|delta\| > 0,02 (bài báo in 2 chữ số) |
+| `comparison_avg_drop.csv`, `diagonal_summary.csv` | So cột Average Drop; F1 đường chéo gộp 40 lần chấm, so với 0,977 (MLP) / 0,978 (RF) trong bài và cột Single của bảng 3 |
+| `manifest.json` | Cấu hình, phiên bản python/sklearn/numpy/scipy/pandas/nltk, hash code và dữ liệu, số dòng sau từng bước lọc so với bảng 1, số chỗ khác giữa feature tính lại và cột tính sẵn của archive, thời gian từng job |
+
+Số liệu tham chiếu nằm ở `benchmarks/ephishgen_paper_table2.csv` (model, trained_on, tested_on, f1; 5 model ML và
+DistilBERT) và `benchmarks/ephishgen_paper_table2_avg_drop.csv`, trích tự động từ mã nguồn LaTeX của arXiv v2
+(`Tables/cross_eval_table_v2.tex`); bảng in "Chatuat", ở đây dùng "Chataut" như phần còn lại của bài.
+
+Sai khác cần nói rõ:
+
+- **Chấm chéo là cách hiểu của chúng tôi.** Notebook ML công bố chỉ chấm trên phần test của cùng dataset. Ở đây mỗi
+  model còn được chấm trên phần test 30% cùng seed của 7 dataset còn lại (notebook DistilBERT chấm trên tập val của
+  dataset khác).
+- Phiên bản sklearn/nltk/pandas khác môi trường Colab của tác giả (ghi trong `manifest.json`); không tránh được.
+- Text sạch và 6 feature số được tính lại từ subject/text thô, không dùng cột tính sẵn trong archive; số chỗ khác được
+  đếm cho từng dataset (`datasets.<tên>.precomputed_disagreements`).
+- `n_jobs` của Random Forest đặt theo số worker (notebook: −2); kết quả RF không phụ thuộc số luồng.
+- precision/recall/F1 dùng `zero_division=0`, đúng giá trị sklearn trả về mặc định (kèm cảnh báo) khi không có dự đoán dương.
+
+Kết quả run tham chiếu `runs/2026-11-23_ephishgen_replication` (2026-11-23/24, `--jobs 2`, khoảng 2,6 giờ thực tế,
+313 phút tổng thời gian job; mỗi job TREC khoảng 44 phút, trong đó SVC chiếm khoảng 35 phút). `code_sha256` ghi trong
+`run_config.json` của run này là của code trước bản vá review 2026-11-24, bản vá chỉ đổi mặc định `--jobs` từ 4 xuống 2
+(kết quả không phụ thuộc vào nó); chạy tiếp run này bằng code hiện tại sẽ bị từ chối vì hash code khác:
+
+- Dữ liệu: 8 dataset khớp đúng số dòng/nhãn của bảng 1, không dòng trùng, 0 chỗ khác giữa feature tính lại và cột
+  tính sẵn của archive; hash từng CSV khớp hash lúc giải nén từ zip đã kiểm.
+- 1.600 dòng kết quả (8×8×5 model×5 seed). 320 ô của bảng 2 được so: 294 ô có mean F1 làm tròn 2 chữ số bằng đúng số
+  bài báo in, 301 ô lệch ≤ 0,01; \|delta\| trung bình 0,002–0,003 cho LR, NB, SVM, MLP và 0,017 cho RF.
+- F1 đường chéo gộp 40 lần chấm: MLP 0,9766 (std 0,0161) so với 0,977 (std 0,016) trong bài, RF 0,9779 (std 0,0107)
+  so với 0,978 (std 0,011). LR 0,947 / NB 0,935 / SVM 0,969 so với cột Single của bảng 3 (0,95 / 0,94 / 0,97).
+- 13 ô bị cờ (\|delta\| > 0,02, lớn nhất 0,108) đều là **RF train trên dataset nhỏ** (Ling-v1, SpamAssassin, Ling-v2)
+  chấm chéo sang dataset khác; std giữa các seed ở các ô này chỉ 0,01–0,05 nên đây là lệch có hệ thống, nhiều khả năng
+  do khác phiên bản sklearn (cài đặt Random Forest), chưa được xác minh. Average Drop lệch tối đa 0,034 (trung bình
+  0,004).
 
 ## Giới hạn cần biết
 

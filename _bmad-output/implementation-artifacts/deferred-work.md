@@ -77,3 +77,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-web-privacy-notice.md`
   summary: Pin the backend facts behind the privacy notice (in-memory multipart with no spool, uvicorn access_log off, no content logging, no-logging proxy) with backend/frontend tests or an AGENTS.md pitfall, so a later change cannot silently make "not saved, logged or shared" false.
   evidence: Verified in code on 2026-11-16 (web/backend/service.py _job bytearray, adapter.py multipart_email, __main__.py access_log=False, frontend lib/proxy.ts), but no test asserts them; e.g. switching to Starlette request.form() would spool uploads over 1 MB to disk. Fix touches backend tests and agent-context files, outside this story.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`
+  summary: Run the E-PhishGen TF-IDF x {LR, NB, RF, SVM, MLP} baseline on the exact v6 train/validation/test split (new baseline_ephishgen.py; raw subject/body re-read by RecordId; LinearSVC instead of linear SVC; thresholds from evaluate.select_threshold on validation; per-source test metrics in a new runs/<date>_ephishgen_tfidf/). LinearSVC and the validation-selected threshold depart from the model verified in 1a (SVC(kernel="linear"), predict() at 0.5): LinearSVC must first be checked against SVC(kernel="linear") on the authors' data before any IAP comparison.
+  evidence: Split from the benchmark phase-1 intent on 2026-11-23; the user chose to first replicate E-PhishGen on its own data (1a) so the port is verified against the paper before the IAP comparison.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`
+  summary: Add a `--jobs 2` vs `--jobs 1` equivalence test for replicate_ephishgen.py (process-pool path, _init_worker/_job_worker, prepare_all via pool).
+  evidence: Review 2026-11-24: every test runs `--jobs 1`; the reference run used `--jobs 2`, so the pooled path is exercised only by that run. Deferred because process spawn on Windows makes the root suite slower.
