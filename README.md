@@ -30,10 +30,11 @@ PhishingEmailDetection/
 ├── download_ephishgen.py     # tải + kiểm dataset của bài E-PhishGen về external/ephishgen/ (git bỏ qua)
 ├── ephishgen_baseline.py     # bộ phát hiện TF-IDF × {LR, NB, RF, SVM, MLP} của E-PhishGen (viết lại)
 ├── replicate_ephishgen.py    # tái lập bảng 2 của E-PhishGen trên dataset của tác giả (8×8×5 model×5 seed)
+├── ephishgen_iap.py          # chạy baseline E-PhishGen trên đúng split train/validation/test v6 của IAP
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -464,9 +465,10 @@ $F = "runs/2026-11-08_features_v6"; $O = "runs/2026-11-09_dataset_ablation"
 
 Bước 1a của kế hoạch benchmark (spec `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`):
 trước khi đưa các bộ phát hiện TF-IDF × {LR, NB, RF, SVM, MLP} của E-PhishGen (Pajola et al., ACM AISec '25,
-arXiv 2509.01791v2) sang split của IAP (bước 1b, hoãn trong `deferred-work.md`), chạy lại chúng trên chính 8 dataset
-của tác giả và so F1 trung bình từng ô với bảng 2 của bài báo. Đây **không** phải so sánh với IAP và không đọc dữ liệu
-IAP. Tác giả không công bố trọng số; repo [pajola/e-phishGen](https://github.com/pajola/e-phishGen) (commit
+arXiv 2509.01791v2) sang split của IAP (bước 1b, mục
+[Baseline E-PhishGen trên split IAP](#baseline-e-phishgen-trên-split-iap-ephishgen_iappy)), chạy lại chúng trên chính
+8 dataset của tác giả và so F1 trung bình từng ô với bảng 2 của bài báo. Đây **không** phải so sánh với IAP và không
+đọc dữ liệu IAP. Tác giả không công bố trọng số; repo [pajola/e-phishGen](https://github.com/pajola/e-phishGen) (commit
 `3ff53fb`) không có LICENSE nên `ephishgen_baseline.py` là bản viết lại theo hành vi của `Models/ML_5seed.ipynb`,
 không chép mã nguồn:
 
@@ -542,6 +544,118 @@ Kết quả run tham chiếu `runs/2026-11-23_ephishgen_replication` (2026-11-23
   chấm chéo sang dataset khác; std giữa các seed ở các ô này chỉ 0,01–0,05 nên đây là lệch có hệ thống, nhiều khả năng
   do khác phiên bản sklearn (cài đặt Random Forest), chưa được xác minh. Average Drop lệch tối đa 0,034 (trung bình
   0,004).
+
+## Baseline E-PhishGen trên split IAP (`ephishgen_iap.py`)
+
+Bước 1b (spec `_bmad-output/implementation-artifacts/spec-ephishgen-iap-split.md`): chạy 5 bộ phát hiện TF-IDF đã tái
+lập ở bước 1a trên **đúng** split train/validation/test v6 mà model IAP (Doc2Vec + 134 feature) dùng
+(`runs/2026-11-08_features_v6`, 243.965 / 78.662 / 78.398 dòng), để có baseline so sánh cùng điều kiện với
+`runs/2026-11-08_baseline_v6_local`. `ephishgen_baseline.py` được dùng nguyên vẹn (làm sạch text, 6 feature số, hai
+biến thể ColumnTransformer, siêu tham số, seed 42 = `train.SEED`).
+
+```powershell
+.venv311/Scripts/python.exe ephishgen_iap.py --export runs/2026-11-08_features_v6 --authors-data external/ephishgen/datasets_ML --replication runs/2026-11-23_ephishgen_replication --output runs/2026-11-24_ephishgen_tfidf
+```
+
+- **Phải chạy bằng Python có `email.utils.getaddresses(strict=...)`** (`.venv311`, Python 3.11.16, cùng phiên bản
+  sklearn/pandas/numpy/scipy/bs4 với `.venv`; đã cài thêm `nltk==3.10.3` như `.venv`). Khoá dedup của export v6 được
+  tính bằng bản có `strict`; với python.org 3.11.2 (`.venv`) ít nhất một email Nazario có header `From` lạ
+  (`phishing0.mbox:message:11`) cho khoá khác, nên bước đọc lại từ chối và gợi ý dùng bản có `strict`.
+- `--iap-run` (mặc định `runs/2026-11-08_baseline_v6_local`) là run IAP để so sánh, chỉ đọc; `--workers N` (mặc định
+  `min(4, số CPU)`) là số tiến trình parse email ở bước 2, không đổi kết quả. `--authors-data`/`--replication` mặc
+  định là thư mục của bước 1a.
+
+Ba bước, mỗi bước chạy tiếp được khi chạy lại cùng lệnh:
+
+1. **Kiểm LinearSVC.** `SVC(kernel="linear")` trên 244 nghìn email ước tính mất khoảng 2,5 giờ, nên thử
+   `LinearSVC(C=0.05, loss="hinge", class_weight="balanced", max_iter=10000)` (cùng hàm mục tiêu hinge; liblinear còn
+   regularize cả intercept). Với mỗi dataset × seed của run 1a, train LinearSVC trên 70% như notebook, chấm trên 30%
+   cùng dataset và so F1 với dòng SVM đường chéo trong `results_raw.csv`. Đạt khi \|ΔF1\| trung bình trên 40 lần chấm
+   ≤ 0,005 và \|ΔF1\| trung bình qua 5 seed của từng dataset ≤ 0,01; không đạt thì dùng lại `SVC(kernel="linear")`.
+   Trước đó kiểm run 1a đã hoàn tất, `results_raw.csv` khớp hash trong manifest và từng CSV của tác giả khớp hash
+   trong `run_config.json`; sai thì từ chối.
+2. **Đọc lại email thô.** Mỗi dòng của `{split}_metadata.csv` được đọc lại theo `Location` bằng chính helper của
+   `load_data.py` (mbox thứ i, cả file với thư mục một-email hoặc file không phải mbox, dòng CSV thứ n qua
+   `_read_csv_emails`, email trong zip malspam qua `_iter_malspam_rows`), rồi `preprocess.compute_dedup_key` phải bằng
+   `_dedup_key` đã ghi. Thiếu file, thiếu message hoặc khoá khác ở bất kỳ dòng nào thì ghi `reread_failures.csv`
+   (RecordId, Location, lý do) và từ chối. Subject là header `Subject` đã giải mã (rỗng thành `""`); body là phần
+   text/plain cộng phần HTML đã bỏ thẻ (`preprocess._strip_html`), nối không lặp như
+   `extract_content_stats_features`; tệp đính kèm bị bỏ qua. Kết quả lưu ở `fields_{split}.jsonl.gz` kèm
+   `fields_{split}.json` (số dòng, số subject/body rỗng, hash).
+3. **Train, chọn ngưỡng, đánh giá.** Giữ mọi dòng (không lọc như notebook). Mỗi biến thể ColumnTransformer fit một
+   lần trên train và dùng chung cho các model của nó (TF-IDF và scaler tất định nên kết quả bằng fit từng pipeline);
+   các model chạy tuần tự trong một tiến trình vì TF-IDF bigram trên 244 nghìn email là đỉnh RAM. Ngưỡng từng model =
+   `evaluate.select_threshold(y_val, điểm_val, train.MIN_VALIDATION_PRECISION)`; điểm là xác suất lớp dương, riêng SVM
+   dùng `decision_function`. Test không dùng cho bất kỳ lựa chọn nào. Điểm validation/test của từng model lưu ở
+   `scores/<model>.npz` (+ `.json`) nên dừng giữa chừng thì chạy lại chỉ train các model còn thiếu.
+
+`run_config.json` khoá hash các file metadata của export (đối chiếu `features_manifest.json`), hash CSV của tác giả
+và `results_raw.csv` của run 1a, hash các file đọc từ run IAP, hash code (`ephishgen_iap.py`,
+`ephishgen_baseline.py`, `replicate_ephishgen.py`, `load_data.py`, `preprocess.py`, `evaluate.py`, `train.py`),
+seed, sàn precision và phiên bản thư viện (kể cả `email_getaddresses_strict`); khác bất kỳ thứ nào thì từ chối,
+phải dùng `--output` mới. File `lock` chặn hai tiến trình cùng thư mục. Không lưu model, chỉ lưu điểm.
+
+| File | Nội dung |
+| --- | --- |
+| `linearsvc_check.csv` | Mỗi (dataset, seed) của 1a: F1 của SVC (từ 1a) và LinearSVC, delta, precision/recall, hội tụ |
+| `validation_results.csv` | Ngưỡng chọn trên validation, precision/recall/F2 tại ngưỡng, precision target có đạt không, average precision, số liệu `predict()` |
+| `evaluation_results.csv` | Test tại ngưỡng validation, cùng cột với `evaluation_results.csv` của IAP (Accuracy … TP, Threshold) cộng `Precision@predict`, `Recall@predict`, `F1@predict`, `FPR@predict` |
+| `evaluation_by_source.csv` | Như trên cho từng `Source` của test (cùng cột với file của IAP) |
+| `test_scores.csv.gz` | RecordId, Source, Class và điểm test của LR, NB, RF, SVM, MLP |
+| `comparison_to_iap.csv` | Precision, recall, F1, FPR của từng model cạnh model IAP được chọn trên validation (MLP), tổng (`Source = ALL`) và theo nguồn, kèm `Delta_*` = E-PhishGen − IAP; không ghi nếu RecordId test của run IAP khác export (manifest nói rõ lý do) |
+| `manifest.json` | Cấu hình, môi trường, kết quả bước kiểm LinearSVC, thống kê đọc lại, thông tin từng model, sai khác, hash output |
+| `run_config.json` | Bản ghi cấu hình khoá thư mục (xem trên) |
+| `linearsvc_check.json` | Dấu hiệu bước 1 xong: quyết định đạt/không, \|ΔF1\| trung bình chung và theo dataset, hash `linearsvc_check.csv` |
+| `fields_{split}.jsonl.gz`, `fields_{split}.json` | Cache bước 2 (RecordId, subject, text theo thứ tự metadata) và sidecar của nó (số dòng, subject/body rỗng, hash) |
+| `scores/<model>.npz`, `scores/<model>.json` | Điểm và nhãn `predict()` trên validation/test của từng model; sidecar ghi estimator, loại điểm, số feature, cảnh báo hội tụ, thời gian, hash |
+| `reread_failures.csv` | Chỉ có khi bước 2 từ chối: Split, RecordId, Location, lý do |
+| `lock` | Chỉ tồn tại khi một tiến trình đang chạy trên thư mục |
+
+Sai khác so với notebook cần nói rõ khi báo cáo (đây **không** phải model của bài báo trên dữ liệu IAP):
+
+- Split nhóm-rời của IAP thay cho split stratified 70/30 trên một dataset; nhãn theo chế độ `phishing` của IAP
+  (dương = phishing, malspam, EPVME giả lập), còn dataset của E-PhishGen gộp spam với phishing ở lớp dương.
+- Không lọc dòng như notebook: subject/body rỗng thành `""`, không bỏ cặp (subject, text) trùng, để tập test đúng
+  bằng tập test của IAP.
+- Subject/body đọc lại từ email thô (body = text thường + HTML đã bỏ thẻ), không phải cột CSV của tác giả.
+- Ngưỡng chọn trên validation (notebook: `predict()`, ngưỡng 0,5); số liệu `predict()` vẫn được báo kèm.
+- SVM là LinearSVC nếu bước kiểm đạt.
+- `preprocess._strip_html` chỉ giữ chữ hiển thị, bỏ đích `href`, nên `num_urls` của notebook (đếm trong text) đếm thiếu
+  URL ở email chỉ có HTML; email chỉ có tệp đính kèm (ví dụ malspam) gần như không có text.
+- Một seed model (42); phương sai theo seed để cho bước bootstrap của pha 2.
+
+Kết quả run tham chiếu `runs/2026-11-24_ephishgen_tfidf` (2026-11-24, `.venv311`, `--workers 4`, khoảng 37 phút thực
+tế). `run.log` không do script ghi: đó là bản chép tay output console, đã lọc bỏ các dòng tiến độ. `code_sha256` trong
+`run_config.json` của run này là của code trước bản vá review 2026-11-24 (docstring, dòng sai khác về `_strip_html`,
+`check_export` bắt buộc có hash); bản vá không đổi kết quả, nhưng chạy tiếp run này bằng code hiện tại sẽ bị từ chối vì
+hash code khác.
+
+- Bước 1: LinearSVC **đạt**: \|ΔF1\| trung bình 0,0004 trên 40 lần chấm, lớn nhất theo dataset 0,0010
+  (SpamAssassin), lớn nhất một lần chấm 0,0039. 4/40 lần fit báo `ConvergenceWarning` ở `max_iter=10000` nhưng ΔF1 ở
+  các lần đó ≤ 0,00003. Trên dữ liệu IAP, LinearSVC cũng báo chưa hội tụ (ghi trong `scores/SVM.json`).
+- Bước 2: đọc lại đủ 243.965 / 78.662 / 78.398 dòng, **0** dòng thiếu, **0** khoá dedup khác. Subject rỗng 7.399 /
+  2.764 / 2.509, body rỗng 2.802 / 950 / 943, cả hai rỗng 157 / 60 / 59 (train / validation / test).
+- Với `min_df=0.01` của notebook trên 244 nghìn email, TF-IDF chỉ giữ 29 term subject và 1.602 term body (giới hạn
+  2.000/5.000 không chạm tới), tức 1.637 feature cho LR/RF/SVM/MLP.
+- Test (78.398 dòng, ngưỡng chọn trên validation); IAP MLP cùng split: precision 0,8969, recall 0,9977, F1 0,9446,
+  FPR 0,0229 (FP 1.496, FN 30):
+
+| Model | Precision | Recall | F1 | FPR | FP | FN | F1 của `predict()` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LR | 0,8993 | 0,8211 | 0,8584 | 0,0184 | 1.200 | 2.334 | 0,8444 |
+| NB | 0,6241 | 0,8983 | 0,7365 | 0,1080 | 7.061 | 1.327 | 0,7332 |
+| RF | 0,9122 | 0,9391 | 0,9255 | 0,0181 | 1.180 | 794 | 0,9270 |
+| SVM (LinearSVC) | 0,8983 | 0,8461 | 0,8714 | 0,0191 | 1.250 | 2.008 | 0,8401 |
+| MLP | 0,8949 | 0,9544 | 0,9237 | 0,0224 | 1.463 | 595 | 0,9303 |
+
+- NB không đạt sàn precision 0,90 trên validation (0,62), nên ngưỡng của nó là phương án F2 tốt nhất
+  (`precision_target_met = False`); 4 model còn lại đạt.
+- Ở FPR gần nhau (E-PhishGen 0,018–0,022, IAP 0,023), model IAP bắt được nhiều phishing hơn hẳn: FN 30 so với 595
+  (MLP E-PhishGen) và 794 (RF). Mỗi nguồn trong test chỉ có một lớp, nên một phần khoảng cách có thể đến từ việc
+  feature header/tệp đính kèm của model IAP học đặc điểm của nguồn chứ không phải của phishing (xem
+  `evaluation_by_source.csv` và ablation theo dataset). Theo nguồn (`comparison_to_iap.csv`), recall của MLP E-PhishGen thấp nhất ở malspam (0,908) và EPVME
+  (0,955), nơi IAP đạt 0,998 / 0,997; mỗi nguồn trong test chỉ có một lớp nên recall theo nguồn chỉ có nghĩa với
+  nguồn phishing, FPR chỉ có nghĩa với nguồn hợp lệ.
 
 ## Giới hạn cần biết
 

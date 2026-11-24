@@ -81,7 +81,16 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`
   summary: Run the E-PhishGen TF-IDF x {LR, NB, RF, SVM, MLP} baseline on the exact v6 train/validation/test split (new baseline_ephishgen.py; raw subject/body re-read by RecordId; LinearSVC instead of linear SVC; thresholds from evaluate.select_threshold on validation; per-source test metrics in a new runs/<date>_ephishgen_tfidf/). LinearSVC and the validation-selected threshold depart from the model verified in 1a (SVC(kernel="linear"), predict() at 0.5): LinearSVC must first be checked against SVC(kernel="linear") on the authors' data before any IAP comparison.
   evidence: Split from the benchmark phase-1 intent on 2026-11-23; the user chose to first replicate E-PhishGen on its own data (1a) so the port is verified against the paper before the IAP comparison.
+  picked_up: 2026-11-24 by `_bmad-output/implementation-artifacts/spec-ephishgen-iap-split.md` (implemented as ephishgen_iap.py, not baseline_ephishgen.py).
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`
   summary: Add a `--jobs 2` vs `--jobs 1` equivalence test for replicate_ephishgen.py (process-pool path, _init_worker/_job_worker, prepare_all via pool).
   evidence: Review 2026-11-24: every test runs `--jobs 1`; the reference run used `--jobs 2`, so the pooled path is exercised only by that run. Deferred because process spawn on Windows makes the root suite slower.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-iap-split.md`
+  summary: Measure how much the notebook's `min_df=0.01` handicaps the E-PhishGen baseline on the IAP split (a sensitivity run, e.g. an absolute min_df matching the authors' dataset sizes).
+  evidence: On 244k training emails min_df=0.01 keeps only 29 subject and 1,602 body terms (runs/2026-11-24_ephishgen_tfidf scores/*.json vocabulary; the 2000/5000 caps are never reached), so part of the margin to the IAP model may come from this corpus-size-dependent setting; the 1b intent keeps the notebook hyperparameters unchanged.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-iap-split.md`
+  summary: Check whether LinearSVC's non-convergence on the IAP split affects its scores (unverified, medium if true).
+  evidence: scores/SVM.json of runs/2026-11-24_ephishgen_tfidf records a ConvergenceWarning at max_iter=10000, and the stage-1 gate compared only predict() F1 on the authors' data, not ranking; settle it by refitting on the IAP split with a higher max_iter or dual=False and comparing validation AP and test scores.
