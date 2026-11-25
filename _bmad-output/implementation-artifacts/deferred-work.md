@@ -94,3 +94,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-iap-split.md`
   summary: Check whether LinearSVC's non-convergence on the IAP split affects its scores (unverified, medium if true).
   evidence: scores/SVM.json of runs/2026-11-24_ephishgen_tfidf records a ConvergenceWarning at max_iter=10000, and the stage-1 gate compared only predict() F1 on the authors' data, not ranking; settle it by refitting on the IAP split with a higher max_iter or dual=False and comparing validation AP and test scores.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-ablation.md`
+  summary: Update AGENTS.md root-tests paragraph with test_ephishgen_ablation counts/time and add the phase-2 reference run results once runs/2026-11-25_ephishgen_ablation finishes.
+  evidence: Blind Hunter review: every previous step recorded its test counts in AGENTS.md; this build's fix would edit an agent-context file, so it is deferred.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-ablation.md`
+  summary: Add tests for ephishgen_ablation's final manifest 'complete' status (all 18 experiments) and for comparison_*.csv cleanup when the reference experiment is missing.
+  evidence: Verification-gap review (pre-verified): no test reaches status complete or the skipped-comparison branch; the full reference run checks the status once, but nothing guards a regression.

@@ -31,10 +31,11 @@ PhishingEmailDetection/
 ├── ephishgen_baseline.py     # bộ phát hiện TF-IDF × {LR, NB, RF, SVM, MLP} của E-PhishGen (viết lại)
 ├── replicate_ephishgen.py    # tái lập bảng 2 của E-PhishGen trên dataset của tác giả (8×8×5 model×5 seed)
 ├── ephishgen_iap.py          # chạy baseline E-PhishGen trên đúng split train/validation/test v6 của IAP
+├── ephishgen_ablation.py     # 18 thí nghiệm ablation theo nguồn cho baseline E-PhishGen, so độ sụt với IAP
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -656,6 +657,85 @@ hash code khác.
   `evaluation_by_source.csv` và ablation theo dataset). Theo nguồn (`comparison_to_iap.csv`), recall của MLP E-PhishGen thấp nhất ở malspam (0,908) và EPVME
   (0,955), nơi IAP đạt 0,998 / 0,997; mỗi nguồn trong test chỉ có một lớp nên recall theo nguồn chỉ có nghĩa với
   nguồn phishing, FPR chỉ có nghĩa với nguồn hợp lệ.
+
+## Ablation bỏ từng nguồn cho baseline E-PhishGen (`ephishgen_ablation.py`)
+
+Pha 2 (spec `_bmad-output/implementation-artifacts/spec-ephishgen-ablation.md`). Điểm test trong phân phối không cho
+biết detector học "phishing" hay học "email đến từ nguồn nào" (mỗi nguồn chỉ có một lớp). IAP đã có 18 thí nghiệm
+ablation theo dataset (`runs/2026-11-09_dataset_ablation`); script này chạy 5 detector TF-IDF của bước 1b (LR, NB, RF,
+SVM = LinearSVC, MLP) trên **đúng** 18 thí nghiệm đó để so độ sụt khi thiếu một nguồn trong train giữa IAP và một
+baseline chỉ dùng text.
+
+```powershell
+.venv311/Scripts/python.exe ephishgen_ablation.py --export runs/2026-11-08_features_v6 --iap-ablation runs/2026-11-09_dataset_ablation --tfidf-run runs/2026-11-24_ephishgen_tfidf --output runs/2026-11-25_ephishgen_ablation
+```
+
+- `--experiments a b` chỉ chạy các thí nghiệm này (tên lạ là lỗi argparse); `--workers N` là số tiến trình parse email
+  khi đọc lại (không đổi kết quả); `--summarize` chỉ tổng hợp lại và ghi bảng so sánh, không train.
+- Chạy bằng `.venv311` (cần `email.utils.getaddresses(strict=...)` và nltk, như bước 1b). Script tự chạy lại tiến
+  trình dưới `PYTHONHASHSEED=0` như `dataset_ablation.py`. Ước tính khoảng 4 giờ cho cả 18 thí nghiệm (đọc lại
+  khoảng 16 phút, mỗi thí nghiệm khoảng 10–15 phút).
+
+Trước khi train bất cứ gì, script từ chối (exit 2, nêu tên thí nghiệm) nếu:
+
+- một thí nghiệm IAP nào trong 18 thí nghiệm chưa hoàn tất, có `definition`, `definition_version` hoặc `export_digest`
+  khác, có `test_scores.npz` không khớp `test_scores_sha256`, chấm trên tập test khác, hoặc `split_counts` (số dòng giữ,
+  bỏ, bỏ theo nhóm, từng split) khác với số chúng tôi tính bằng `dataset_ablation.removal_masks` trên
+  `dataset_ablation.load_metadata` của cùng export;
+- run 1b không có `status: complete`, bước kiểm LinearSVC không đạt, hoặc `linearsvc_check.csv` khác hash trong
+  `outputs_sha256` của manifest 1b (SVM chỉ là LinearSVC khi bước kiểm đạt);
+- `--output` nằm trong (hoặc chính là) một thư mục đầu vào, hoặc là thư mục của cấu hình khác.
+
+Cách chạy: subject/body được đọc lại từ email thô vào thư mục mới bằng `ephishgen_iap.run_reread` (kiểm khoá dedup),
+rồi feature đã làm sạch được dựng một lần cho mọi dòng. Mỗi thí nghiệm lấy tập con train/validation theo mask, fit lại
+TF-IDF (NB: chỉ TF-IDF; model khác: TF-IDF + 6 feature số đã chuẩn hoá) và 5 model trên train của nó, chọn ngưỡng từng
+model bằng `evaluate.select_threshold` trên validation còn lại của chính thí nghiệm (SVM dùng `decision_function`),
+chọn model bằng `evaluate.validation_rank`, rồi chấm trên tập test đầy đủ của IAP. Seed model là seed của thí nghiệm
+(42, riêng `reference_seed43/44` là 43/44). Mỗi thư mục thí nghiệm có cùng tên file và khoá `experiment.json` với
+`dataset_ablation.py` (`doc2vec_epochs = None`), nên `dataset_ablation.summarize` chạy được trên thư mục mới; thư mục
+IAP chỉ được đọc, không bao giờ bị summarize. Không lưu model, chỉ lưu điểm test (float32).
+
+Chạy tiếp: `run_config.json` khoá hash export, hash `experiment.json`/`test_scores.npz`/CSV của từng thí nghiệm IAP,
+hash manifest 1b, hash code (`ephishgen_ablation.py`, `dataset_ablation.py`, `ephishgen_iap.py`,
+`ephishgen_baseline.py`, `replicate_ephishgen.py`, `load_data.py`, `preprocess.py`, `evaluate.py`, `train.py`),
+`PYTHONHASHSEED` và phiên bản thư viện; chỉ chạy tiếp khi khớp hoàn toàn (`ephishgen_iap.claim_output`). Chạy lại cùng
+lệnh thì thí nghiệm đã xong được bỏ qua, thí nghiệm dở hoặc lỗi chạy lại từ đầu. Một thí nghiệm lỗi được ghi
+`status: failed` kèm traceback, hàng đợi vẫn chạy tiếp, và lệnh trả về exit 1. File `lock` (toàn thư mục) và
+`<thí nghiệm>/lock` còn sót lại sau khi tiến trình bị giết thì bị từ chối với thông báo nêu đường dẫn cần xoá.
+
+| File | Nội dung |
+| --- | --- |
+| `<thí nghiệm>/` | `experiment.json`, `validation_results.csv`, `test_overall.csv`, `test_by_group.csv`, `test_by_source.csv`, `test_scores.npz` như `dataset_ablation.py` |
+| `summary_*.csv`, `seed_spread.csv`, `heatmap_*.png` | Đầu ra của `dataset_ablation.summarize` (cả 5 model E-PhishGen có trong `summary_by_group.csv`; họ cố định = model reference E-PhishGen chọn trên validation) |
+| `comparison_by_group.csv` | Mỗi thí nghiệm × nhóm: với mỗi phía (`EPhishGen_*`, `IAP_*`) họ cố định (model reference của phía đó chọn trên validation; IAP là MLP), `Rate` (recall nhóm dương, FPR nhóm hợp lệ), `delta` so với reference của chính phía đó, `seed_min`/`seed_max` qua 3 seed reference và cờ `outside_seed_range`, model chính thí nghiệm chọn và `Rate` của nó; `held_out` đánh dấu nhóm bị bỏ; `Drop_gap` = delta E-PhishGen − delta IAP |
+| `comparison_overall.csv` | Cùng bố cục cho `Scope` `all` và `without_epvme`, mỗi chỉ số của `dataset_ablation.COMPARED` (cột `Metric`, giá trị `*_Value`) |
+| `comparison_operating_points.csv` | `operating_points` của cả hai phía (góc nhìn chính: nhóm dương ở FPR cố định, nhóm hợp lệ ở recall cố định), họ cố định; **chẩn đoán**: ngưỡng đặt trên điểm test |
+| `manifest.json` | Trạng thái (`complete` khi đủ 18 thí nghiệm, `partial` khi mới chạy một phần, `incomplete` khi có thí nghiệm lỗi, `refused`), cấu hình, kết quả kiểm run 1b, thống kê đọc lại, `fields_match_tfidf_run`, trạng thái từng thí nghiệm, sai khác, hash output |
+| `fields_{split}.jsonl.gz`, `fields_{split}.json` | Cache đọc lại như bước 1b |
+
+Cách đọc `Drop_gap` (dòng `reference` để trống; dòng `reference_seed43/44` cho thấy mức nhiễu do seed):
+
+- Mỗi delta là chênh lệch so với reference của chính phía đó, cùng họ cố định của phía đó, nên `Drop_gap` so hai độ
+  sụt chứ không so hai mức tuyệt đối.
+- Với nhóm dương (`Rate` = recall): delta âm là xấu đi; `Drop_gap < 0` nghĩa là E-PhishGen mất recall nhiều hơn IAP
+  khi thiếu nguồn đó, `Drop_gap > 0` chỉ có nghĩa là IAP mất nhiều hơn ở nhóm đó; tự nó không chứng minh IAP dựa vào
+  đặc trưng của nguồn.
+- Với nhóm hợp lệ (`Rate` = FPR) và các chỉ số FPR: delta dương là xấu đi, nên đọc dấu ngược lại.
+- Delta thô ở hai mức nền rất khác nhau không phải cùng một mức suy giảm: IAP gần trần (recall ~0,99) nên còn ít chỗ
+  để tụt hoặc để tăng, còn E-PhishGen bắt đầu thấp hơn. So `Drop_gap` cùng với `Rate` của reference từng phía.
+- `outside_seed_range` chỉ là ước lượng nhiễu yếu: khoảng min/max của 3 seed reference. Với họ không phụ thuộc seed
+  (ví dụ NB, có thể cả LR/LinearSVC) khoảng này có độ rộng 0, nên mọi thay đổi nhỏ đều bị đánh dấu "ngoài khoảng".
+  Khoảng seed của E-PhishGen chỉ là nhiễu do seed model (TF-IDF tất định), còn seed của IAP train lại cả Doc2Vec,
+  nên hai khoảng không cùng bản chất. Khoảng tin cậy bootstrap sẽ làm sau; đến lúc đó coi cờ này là gợi ý, không
+  phải kiểm định.
+- Delta ở ngưỡng validation gộp cả việc ngưỡng dịch theo tỷ lệ lớp khi bỏ một nhóm; `comparison_operating_points.csv`
+  tách riêng chất lượng xếp hạng nhưng là phép so chẩn đoán (ngưỡng đặt trên test), không phải hiệu năng triển khai.
+  Báo cáo cả hai.
+
+Sai khác cần nói rõ khi báo cáo: đây là pipeline E-PhishGen của bước 1b trên dữ liệu IAP (các sai khác của 1b vẫn
+giữ), không phải model của bài báo; không đặt các số này chung bảng với số chép từ bài báo. Mỗi họ chỉ có một cấu hình
+(siêu tham số notebook) trong khi IAP tune một lưới nhỏ trên validation. Header gzip ghi thời điểm ghi file, nên
+`fields_match_tfidf_run` so nội dung đã giải nén với run 1b (hash file `.gz` luôn khác).
 
 ## Giới hạn cần biết
 
