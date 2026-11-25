@@ -75,7 +75,7 @@ DEVIATIONS = [
     'intercept. SVM scores are decision_function values.',
     'preprocess._strip_html keeps only visible text and drops href targets, so the notebook\'s num_urls (counted in '
     'the text) undercounts URLs in HTML-only mail, and attachment-only mail (e.g. malspam) gets near-empty text.',
-    'One model seed (42 = train.SEED); seed variance is left to the phase-2 bootstrap.',
+    'One model seed (42 = train.SEED); seed variance is measured by the seed 43/44 runs of the phase-2 leave-one-source-out ablation; bootstrap CIs come later.',
     'Library versions differ from the authors\' Colab environment (see environment).',
 ]
 

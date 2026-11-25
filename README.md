@@ -622,7 +622,7 @@ Sai khác so với notebook cần nói rõ khi báo cáo (đây **không** phả
 - SVM là LinearSVC nếu bước kiểm đạt.
 - `preprocess._strip_html` chỉ giữ chữ hiển thị, bỏ đích `href`, nên `num_urls` của notebook (đếm trong text) đếm thiếu
   URL ở email chỉ có HTML; email chỉ có tệp đính kèm (ví dụ malspam) gần như không có text.
-- Một seed model (42); phương sai theo seed để cho bước bootstrap của pha 2.
+- Một seed model (42); phương sai theo seed đo bằng hai lần chạy seed 43/44 trong ablation bỏ từng nguồn của pha 2; khoảng tin cậy bootstrap làm sau.
 
 Kết quả run tham chiếu `runs/2026-11-24_ephishgen_tfidf` (2026-11-24, `.venv311`, `--workers 4`, khoảng 37 phút thực
 tế). `run.log` không do script ghi: đó là bản chép tay output console, đã lọc bỏ các dòng tiến độ. `code_sha256` trong
