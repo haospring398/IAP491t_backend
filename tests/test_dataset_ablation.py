@@ -408,6 +408,51 @@ class ExperimentTests(unittest.TestCase):
         self.assertIn('malspam', set(spread.Subset))  # theo nhóm, không chỉ tổng thể
         self.assertIn('all', set(spread.Subset))
 
+    def test_operating_points_use_test_scores_at_fixed_fpr_and_recall(self):
+        self.assertIn('summary_operating_points.csv', self.written)
+        points = pd.read_csv(self.output / 'summary_operating_points.csv')
+        test = self.metadata['test'].reset_index(drop=True)
+        y = test.Class.to_numpy()
+        self.assertEqual(set(zip(points['Operating-point'], points.Target)),
+                         {('fixed_FPR', t) for t in ablation.FIXED_FPR}
+                         | {('fixed_recall', t) for t in ablation.FIXED_RECALL})
+        # FPR không vượt mục tiêu, recall không dưới mục tiêu.
+        fpr = points[points['Operating-point'] == 'fixed_FPR']
+        self.assertTrue((fpr['Achieved-FPR'] <= fpr.Target + 1e-12).all())
+        recall = points[points['Operating-point'] == 'fixed_recall']
+        self.assertTrue((recall['Achieved-Recall'] >= recall.Target - 1e-12).all())
+        # Tính lại một dòng từ điểm đã lưu.
+        scores = np.load(self.output / 'reference' / 'test_scores.npz', allow_pickle=False)['Logistic Regression']
+        row = fpr[(fpr.Experiment == 'reference') & (fpr.Model == 'Logistic Regression') & (fpr.Target == 0.02)
+                  & (fpr.Group == 'malspam')].iloc[0]
+        legit = np.sort(scores[y == 0])[::-1]
+        threshold = legit[int(np.floor(0.02 * len(legit) + 1e-9))]
+        malspam = (test.Group == 'malspam').to_numpy()
+        self.assertAlmostEqual(row.Threshold, float(threshold))
+        self.assertEqual(row.Flagged, int((scores[malspam] > threshold).sum()))
+        self.assertEqual((row.Support, row['Rate-name']), (int(malspam.sum()), 'Recall'))
+        self.assertAlmostEqual(row['Achieved-FPR'], float((scores[y == 0] > threshold).mean()))
+        # Cách đọc chính: nhóm dương ở FPR cố định, nhóm hợp lệ ở recall cố định.
+        primary = points[points['Primary-view']]
+        self.assertEqual(set(zip(primary.Class, primary['Operating-point'])), {(1, 'fixed_FPR'), (0, 'fixed_recall')})
+        # Nhóm hợp lệ báo FPR; nhóm bị bỏ được đánh dấu held_out.
+        ling = points[(points.Experiment == 'without_ling') & (points.Group == 'ling')]
+        self.assertTrue(ling.held_out.all())
+        self.assertEqual(set(ling['Rate-name']), {'FPR'})
+        # Khoảng seed: từ reference và reference_seed43; dòng của chính các seed để trống.
+        seeds = points[points.Experiment.isin(ablation.SEED_RUNS)]
+        self.assertTrue(seeds.delta_vs_seed_mean.isna().all() and seeds.outside_seed_range.isna().all())
+        others = points[~points.Experiment.isin(ablation.SEED_RUNS)]
+        self.assertTrue(others.delta_vs_seed_mean.notna().all())
+        self.assertTrue((points.seed_min <= points.seed_mean + 1e-12).all()
+                        and (points.seed_mean <= points.seed_max + 1e-12).all())
+        pair = points[(points.Model == 'Logistic Regression') & (points['Operating-point'] == 'fixed_recall')
+                      & (points.Target == 0.99) & (points.Group == 'enron')].set_index('Experiment')
+        self.assertAlmostEqual(pair.loc['without_epvme', 'seed_mean'],
+                               pair.loc[['reference', 'reference_seed43'], 'Rate'].mean())
+        with self.assertRaisesRegex(RuntimeError, 'different test rows'):
+            ablation.operating_points(self.output, {'reference': self.stored('reference')}, test.iloc[::-1])
+
     def environment_zero(self):
         return mock.patch.dict('os.environ', {'PYTHONHASHSEED': '0'})
 

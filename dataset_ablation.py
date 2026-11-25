@@ -48,6 +48,11 @@ MAX_CLUSTER_SHARE = 0.05  # và không bốc cụm lớn hơn 5% mục tiêu (vd
 REFERENCE = 'reference'
 SEED_RUNS = ('reference', 'reference_seed43', 'reference_seed44')
 COMPARED = ('Recall', 'Precision', 'F2-score', 'FPR', 'ROC-AUC', 'Average-Precision')
+# Điểm vận hành đặt trên điểm test (không phải ngưỡng triển khai được): bỏ ảnh hưởng của việc ngưỡng
+# validation dịch theo tỷ lệ lớp khi một nhóm bị bỏ. Không lấy FPR 0,1%: ở đó chính các seed reference
+# đã chênh nhau rất xa.
+FIXED_FPR = (0.005, 0.01, 0.02)
+FIXED_RECALL = (0.99, 0.995)
 
 
 def _experiments():
@@ -579,6 +584,9 @@ def summarize(output, test_metadata=None):
         nazario.to_csv(output / 'summary_nazario_by_cluster.csv', index=False)
         epvme.to_csv(output / 'summary_epvme_by_attack.csv', index=False)
         written += ['summary_nazario_by_cluster.csv', 'summary_epvme_by_attack.csv']
+        operating_points(output, completed, test_metadata).to_csv(output / 'summary_operating_points.csv',
+                                                                  index=False)
+        written.append('summary_operating_points.csv')
     print('Summary written: ' + ', '.join(written), flush=True)
     return written
 
@@ -618,6 +626,71 @@ def score_breakdowns(output, completed, test):
                     epvme_rows.append({**common, 'Attack-family (heuristic)': family, 'Support': support,
                                        'TP': hits, 'Recall': hits / support})
     return pd.DataFrame(nazario_rows), pd.DataFrame(epvme_rows)
+
+
+def _fixed_fpr_mask(scores, y, target):
+    """Báo dương khi điểm > ngưỡng, ngưỡng là điểm hợp lệ cao thứ floor(target × số email hợp lệ) + 1:
+    FPR đạt <= target (bằng target nếu không có điểm hoà)."""
+    legit = np.sort(scores[y == 0])[::-1]
+    k = int(np.floor(target * len(legit) + 1e-9))
+    threshold = legit[k] if k < len(legit) else -np.inf
+    return scores > threshold, float(threshold), 'score > threshold'
+
+
+def _fixed_recall_mask(scores, y, target):
+    """Báo dương khi điểm >= ngưỡng, ngưỡng là điểm dương thấp thứ floor((1 - target) × số email dương) + 1:
+    recall đạt >= target."""
+    positives = np.sort(scores[y == 1])
+    k = int(np.floor((1 - target) * len(positives) + 1e-9))
+    threshold = positives[k]
+    return scores >= threshold, float(threshold), 'score >= threshold'
+
+
+def operating_points(output, completed, test):
+    """Recall từng nhóm dương và FPR từng nhóm hợp lệ ở FPR cố định và recall cố định trên test, cho mọi
+    model của mọi thí nghiệm, từ điểm đã lưu (không train thêm). Ngưỡng đặt trên chính điểm test nên đây là
+    phép so chẩn đoán giữa các thí nghiệm, không phải hiệu năng triển khai. Có từ 2 seed reference thì kèm
+    min/mean/max của chúng, độ chênh so với mean và cờ nằm ngoài khoảng seed."""
+    test = test.reset_index(drop=True)
+    digest = hashlib.sha256('\n'.join(test.RecordId).encode()).hexdigest()
+    y = test.Class.to_numpy()
+    masks = {group: (test.Group == group).to_numpy() for group in GROUPS if (test.Group == group).any()}
+    points = [('fixed_FPR', t, _fixed_fpr_mask) for t in FIXED_FPR] + \
+             [('fixed_recall', t, _fixed_recall_mask) for t in FIXED_RECALL]
+    rows = []
+    for name, stored in completed.items():
+        if stored['test_record_ids_sha256'] != digest:
+            raise RuntimeError(f'{name} was scored on different test rows than the given metadata')
+        held_out = set(stored.get('held_out_groups', []))
+        with np.load(Path(output) / name / 'test_scores.npz', allow_pickle=False) as scores:
+            for model in stored['models']:
+                values = scores[model]
+                for point, target, choose in points:
+                    predicted, threshold, rule = choose(values, y, target)
+                    common = {'Experiment': name, 'Model': model,
+                              'Selected-on-validation': model == stored['selected_model'],
+                              'Operating-point': point, 'Target': target, 'Threshold': threshold, 'Rule': rule,
+                              'Achieved-FPR': float(predicted[y == 0].mean()),
+                              'Achieved-Recall': float(predicted[y == 1].mean())}
+                    for group, mask in masks.items():
+                        label = group_class(group)
+                        hits = int(predicted[mask].sum())
+                        # Cách đọc chính: nhóm dương ở FPR cố định, nhóm hợp lệ ở recall cố định. Chiều còn lại
+                        # bị chính điểm vận hành ràng buộc (vd. recall từng nhóm khi recall tổng đã cố định).
+                        primary = point == ('fixed_FPR' if label == 1 else 'fixed_recall')
+                        rows.append({**common, 'Group': group, 'Class': label, 'held_out': group in held_out,
+                                     'Primary-view': primary, 'Support': int(mask.sum()), 'Flagged': hits,
+                                     'Rate': hits / int(mask.sum()), 'Rate-name': 'Recall' if label == 1 else 'FPR'})
+    frame = pd.DataFrame(rows)
+    keys = ['Model', 'Operating-point', 'Target', 'Group']
+    seeds = frame[frame.Experiment.isin(SEED_RUNS)]
+    if seeds.Experiment.nunique() > 1:
+        spread = seeds.groupby(keys).Rate.agg(seed_min='min', seed_mean='mean', seed_max='max').reset_index()
+        frame = frame.merge(spread, on=keys, how='left')
+        own = frame.Experiment.isin(SEED_RUNS)  # so chính các seed với khoảng của chúng không mang thông tin
+        frame['delta_vs_seed_mean'] = (frame.Rate - frame.seed_mean).mask(own)
+        frame['outside_seed_range'] = ((frame.Rate < frame.seed_min) | (frame.Rate > frame.seed_max)).mask(own)
+    return frame
 
 
 def _heatmaps(output, by_group, family, written):
