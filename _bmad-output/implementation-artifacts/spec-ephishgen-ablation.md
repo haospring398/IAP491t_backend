@@ -61,7 +61,7 @@ context: []
 - [x] `tests/test_ephishgen_ablation.py` -- offline synthetic tests: masks/split_counts match a fake IAP folder; definition drift and split-count drift refuse; summarize works on the output; comparison math on hand-built frames; resume skips complete experiments; skip without nltk where needed -- guards.
 - [x] `README.md` -- Vietnamese section: purpose, command, outputs, deviations, how to read Drop_gap -- docs.
 - [x] `AGENTS.md` -- one "Where things are" entry, then `node web/scripts/sync-docs.mjs` -- agent docs.
-- [ ] `runs/2026-11-25_ephishgen_ablation/` -- full run with `.venv311` (about 4 h estimated) -- results. Not done by the implementation agent: the orchestrating session launches it after review; the agent only smoke-tests the CLI (e.g. `--experiments reference` is NOT required either; synthetic tests suffice).
+- [x] `runs/2026-11-25_ephishgen_ablation/` -- full run with `.venv311` (about 4 h estimated) -- results. Not done by the implementation agent: the orchestrating session launches it after review; the agent only smoke-tests the CLI (e.g. `--experiments reference` is NOT required either; synthetic tests suffice).
 
 **Acceptance Criteria:**
 - Given the full run, when it finishes, then all 18 experiments are complete, every test_record_ids_sha256 equals the IAP one, and dataset_ablation.summarize outputs exist in the new folder.

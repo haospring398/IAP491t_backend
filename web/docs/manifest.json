@@ -10,8 +10,8 @@
     {
       "source": "AGENTS.md",
       "snapshot": "PROJECT-CONTEXT.md",
-      "sourceSha256": "c97809929e494abdcb86496a72d75caf1a5a55284a59cf3da187bf857acd072b",
-      "snapshotSha256": "c97809929e494abdcb86496a72d75caf1a5a55284a59cf3da187bf857acd072b"
+      "sourceSha256": "5bea9bcbf8de3059359010262ac79dbe1185dda680eadec8008c0317003a7f4a",
+      "snapshotSha256": "5bea9bcbf8de3059359010262ac79dbe1185dda680eadec8008c0317003a7f4a"
     },
     {
       "source": "_bmad-output/implementation-artifacts/spec-integrate-zip-frontend.md",
