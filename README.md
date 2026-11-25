@@ -32,10 +32,12 @@ PhishingEmailDetection/
 ├── replicate_ephishgen.py    # tái lập bảng 2 của E-PhishGen trên dataset của tác giả (8×8×5 model×5 seed)
 ├── ephishgen_iap.py          # chạy baseline E-PhishGen trên đúng split train/validation/test v6 của IAP
 ├── ephishgen_ablation.py     # 18 thí nghiệm ablation theo nguồn cho baseline E-PhishGen, so độ sụt với IAP
+├── download_ephishllm.py     # tải + kiểm ephishLLM.json (E-PhishLLM) về external/ephishllm/ (git bỏ qua)
+├── external_test.py         # chấm detector IAP và E-PhishGen đã đóng băng trên E-PhishLLM (dữ liệu ngoài)
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -736,6 +738,118 @@ Sai khác cần nói rõ khi báo cáo: đây là pipeline E-PhishGen của bư�
 giữ), không phải model của bài báo; không đặt các số này chung bảng với số chép từ bài báo. Mỗi họ chỉ có một cấu hình
 (siêu tham số notebook) trong khi IAP tune một lưới nhỏ trên validation. Header gzip ghi thời điểm ghi file, nên
 `fields_match_tfidf_run` so nội dung đã giải nén với run 1b (hash file `.gz` luôn khác).
+
+## Kiểm tra ngoài trên E-PhishLLM (`external_test.py`)
+
+Pha 3a (spec `_bmad-output/implementation-artifacts/spec-ephishllm-external-test.md`). Mọi số liệu trước đó đều trên
+split v6 của IAP. Bước này chấm các bộ phát hiện **đã đóng băng** trên E-PhishLLM (`ephishLLM.json` của
+pajola/e-phishGen tại commit 3ff53fb: 16.616 email do LLM viết, 8.398 hợp lệ và 8.218 phishing, khoá
+`Subject`/`Body`/`Language`/`type`; 11.502 tiếng Anh, 2.701 tiếng Ý, 2.349 tiếng Đức, 64 ngôn ngữ khác) để biết hai
+detector xử lý thư do một bộ sinh khác EPVME viết ra sao, và quan trọng nhất là chúng gắn cờ nhầm thư hợp lệ do LLM
+viết thường đến mức nào. Dữ liệu ngoài không bao giờ vào train, chọn ngưỡng hay chọn model.
+
+- **IAP:** `runs/2026-11-08_baseline_v6_local` (run mà 1b so sánh). Cả 9 classifier ở ngưỡng trong `run_manifest`;
+  MLP (model chọn trên validation) là chính.
+- **E-PhishGen:** 5 detector TF-IDF của bước 1b, fit lại đúng như 1b trên `fields_train` của run 1b (không lưu
+  pickle) và phải tái lập `runs/2026-11-24_ephishgen_tfidf/test_scores.csv.gz`. Ngưỡng là ngưỡng validation của 1b;
+  MLP là chính.
+
+```powershell
+.venv311/Scripts/python.exe download_ephishllm.py                      # hoặc --source <bản sao ephishLLM.json>
+.venv311/Scripts/python.exe external_test.py --data external/ephishllm/ephishLLM.json --export runs/2026-11-08_features_v6 --iap-run runs/2026-11-08_baseline_v6_local --tfidf-run runs/2026-11-24_ephishgen_tfidf --output runs/<YYYY-MM-DD>_external_test/ephishllm
+```
+
+- `download_ephishllm.py` tải `ephishLLM.json` từ raw.githubusercontent.com tại đúng commit
+  `3ff53fb2ddeb09594b383406315d2ca47464c4e6`, ghim kích thước 12.375.171 byte và SHA-256 `68158c01…5050d20`, ghi qua
+  file `.part` vào `external/ephishllm/` (git bỏ qua, không commit) kèm `manifest.json` (URL, commit, hash, ngày). File
+  đã có thì chỉ kiểm lại offline, không gửi request; `--source <file>` nhập bản sao có sẵn qua đúng phép kiểm đó. Sai
+  hash hoặc kích thước thì exit 2 nêu tên file. Dữ liệu không đáng tin: `external_test.py` chỉ đọc nó như JSON (kiểm lại
+  hash trước khi đọc), không chạy thứ gì trong đó.
+- `external_test.py` chạy bằng `.venv311` (cần nltk cho E-PhishGen và `getaddresses(strict=...)` cho khoá dedup như
+  1b) và tự chạy lại tiến trình dưới `PYTHONHASHSEED=0`, vì vector Doc2Vec phụ thuộc hash seed. `--workers N` (mặc định
+  `min(4, số CPU)`) là số tiến trình parse email, không đổi kết quả.
+
+**Email và biến thể.** Mỗi email JSON thành một `.eml` tối thiểu dựng bằng gói `email` của stdlib (compat32): Subject
+(mã hoá RFC 2047 khi không phải ASCII, không gập dòng, xuống dòng trong Subject gộp thành một dấu cách để không phá khối
+header), `MIME-Version`, `Content-Type: text/plain; charset="utf-8"` và body UTF-8 8-bit. Hai detector đọc cùng byte
+(lưu trong `emails.zip`); E-PhishGen lấy subject/body qua `ephishgen_iap.extract_fields`. Bốn biến thể mỗi email:
+
+| Biến thể | Vai trò | Cách dựng |
+| --- | --- | --- |
+| `strip` | placeholder, **chính** | Xoá mọi token `<<...>>` dài 1–40 ký tự. Token này chỉ có trong phishing (`<<link>>` xuất hiện 4.226 lần), để lại thì là nhãn lộ. `[...]` giữ nguyên vì có ở cả hai lớp |
+| `link_url` | placeholder, chẩn đoán | Token kiểu link (`<<link>>`, `<<Verification Link>>`, `[URL]`, `[Insert URL]`, `[fictional URL]`...) ở **cả hai lớp** thành một URL cố định `https://example.com/`, rồi xoá các `<<...>>` còn lại |
+| `bare` | header, **chính** | Chỉ `Subject`, `MIME-Version`, `Content-Type` |
+| `envelope` | header, chẩn đoán | Thêm `From`/`To`/`Date` cố định trên example.com/example.org |
+
+Bất lợi của IAP cần nói rõ: `bare` thiếu From/Date nên đẩy các feature header của IAP ra ngoài phân phối train
+(email train đều có header thật), còn E-PhishGen chỉ đọc subject/body; `envelope` đo cái giá đó. Field của E-PhishGen
+phải giống hệt giữa hai biến thể header (khác thì từ chối), nên điểm E-PhishGen của `bare` và `envelope` trùng nhau.
+`link_url` cho thấy IAP được lợi bao nhiêu khi phishing có link trông như thật, nhưng nó đưa lại một tín hiệu tương
+quan với nhãn (`<<link>>` gần như chỉ ở phishing), nên chỉ để chẩn đoán. Cũng lưu ý trong dữ liệu gốc 517 thư hợp lệ
+nhưng chỉ 17 thư phishing có URL thật.
+
+**Loại trùng với IAP trước khi chấm** (liệt kê từng dòng trong `excluded.csv` với lý do và RecordId/Source/split khớp):
+exact (`preprocess.compute_dedup_key` của biến thể bất kỳ trùng cột `_dedup_key` của metadata export), near (shingle 8
+token của biến thể `strip`, chuẩn hoá theo `near_tokens` trong `external_test.py` (chuyển từ một phép kiểm scratch
+trước đó): URL thành `urltoken`, NFKC, chữ thường, bỏ dấu câu, token
+≥ 2 ký tự, bỏ stopword; hash blake2b 64 bit để tất định; bị loại khi ≥ 0,8 số shingle của email nằm trong **một** text
+`text_<split>.jsonl.gz` đã export), rồi trùng nội bộ (cả bốn khoá dedup bằng nhau; giữ dòng đầu). Email dưới 8 token
+được giữ và đếm là `near_check_skipped`. Chạy thử ngày 2026-11-25 trên dữ liệu thật: không dòng nào bị loại (không
+trùng exact, near hay nội bộ; tỉ lệ chứa lớn nhất 0,12), không email nào dưới 8 token; bước này mất khoảng 1 phút.
+
+**Kiểm tái lập trước khi ghi bất kỳ điểm nào của dữ liệu ngoài** (sai thì exit 2, ghi `reproduction_mismatch.csv`):
+
+- IAP: mọi hash artifact trong `run_manifest` khớp, `pipeline_cache.preprocessing_signature()[0]` bằng chữ ký trong
+  manifest, `feature_names` bằng `preprocess.BASELINE_FEATURE_NAMES`; trích lại 200 email test (seed 42) từ file thô
+  (`ephishgen_iap.iter_split_raw`, kèm khoá dedup khớp): 134 cột feature kỹ thuật đã scale phải khớp `data_X_test`
+  trong atol 1e-5, 100 cột Doc2Vec **không** bị chặn bằng dung sai, nhưng nhãn của MLP (model chính) ở ngưỡng
+  manifest phải giống hệt giữa vector trích lại và vector đã lưu cho cả 200 email; mỗi email còn ghi sai lệch
+  Doc2Vec lớn nhất, |Δ điểm| của từng classifier (`score_abs_diff:<model>`) và nhãn đổi của 8 classifier còn lại
+  (`label_flip:<model>`), chỉ ghi lại, không chặn; mỗi
+  classifier trên `data_X_test` ở ngưỡng manifest phải cho đúng TN/FP/FN/TP của `evaluation_results.csv`.
+- E-PhishGen: manifest 1b `complete`, bước kiểm LinearSVC đạt, file khớp `outputs_sha256`, cùng export, hash các file
+  `fields_<split>.jsonl.gz` khớp; điểm test fit lại lệch `test_scores.csv.gz` không quá 1e-6 và nhãn ở ngưỡng 1b giống
+  hệt. Model chỉ chấm dữ liệu ngoài sau khi cả 5 model đạt.
+
+**Điểm IAP phụ thuộc hash seed của Python** (quyết định 2026-11-25): `gensim` khởi tạo mỗi vector Doc2Vec suy luận
+bằng `hash()` của Python (`pseudorandom_weak_vector`), mà `runs/2026-11-08_baseline_v6_local` được train không ghi
+lại `PYTHONHASHSEED`, nên phần Doc2Vec không tái lập chính xác được: trên 200 email, phần feature kỹ thuật khớp tuyệt
+đối (sai lệch 0,0) còn phần Doc2Vec lệch tới khoảng 0,018. Vì vậy phép kiểm chỉ chặn feature kỹ thuật và nhãn MLP
+(đo trên 2.000 email test, MLP đổi 0 nhãn với seed 0 và seed 1). Điểm IAP trên E-PhishLLM chỉ lấy dưới
+`PYTHONHASHSEED=0`; không đo độ dao động theo seed trên E-PhishLLM. Một lần chạy chẩn đoán ngoài script (số liệu
+không dùng) cho thấy E-PhishGen fit lại tái lập điểm test 1b (lệch lớn nhất 4,4e-16, không nhãn nào khác) và các
+bước `ephishgen` (khoảng 20 phút) và `iap` (khoảng 8 phút) chạy hết.
+
+Năm bước, chạy tiếp ở mức bước khi chạy lại đúng lệnh và `run_config.json` khớp hoàn toàn (`ephishgen_iap.claim_output`;
+khác thì từ chối, dùng `--output` mới): `prepare` (biến thể, `.eml`, loại trùng), `checks` (tái lập IAP), `ephishgen`
+(fit lại, kiểm tái lập, rồi chấm dữ liệu ngoài), `iap` (chấm dữ liệu ngoài bằng 9 classifier), `metrics`. Mỗi bước xong
+ghi `stage_<bước>.json` kèm hash file của nó; file đổi sau đó thì từ chối. `run_config.json` khoá hash dữ liệu, hash
+export (metadata, `text_<split>`, `features_manifest.json`), hash `run_manifest.json`/`evaluation_results.csv` của run
+IAP, hash manifest/ngưỡng/điểm test/kiểm LinearSVC của run 1b, các tham số biến thể/loại trùng/dung sai, hash code
+(`external_test.py`, `ephishgen_iap.py`, `ephishgen_baseline.py`, `evaluate.py`, `preprocess.py`, `pipeline_cache.py`,
+`train.py`, `load_data.py`, `replicate_ephishgen.py`, `download_ephishllm.py`), `PYTHONHASHSEED` và phiên bản thư viện (kể cả gensim, xgboost, magika, tldextract). File `lock` chặn hai
+tiến trình cùng thư mục.
+
+| File | Nội dung |
+| --- | --- |
+| `emails.zip` | `.eml` của mọi email × 4 biến thể (`<dòng>_<placeholder>_<header>.eml`), byte mà cả hai detector đọc |
+| `rows.csv` | Mỗi email: nhãn, ngôn ngữ, lát (`en`/`it`/`de`/`other`), số shingle, `near_check_skipped`, tỉ lệ chứa lớn nhất, giữ hay bị loại |
+| `excluded.csv` | Dòng bị loại: `reason` (`exact_iap`, `near_iap`, `internal_duplicate`), biến thể khớp, tỉ lệ chứa, RecordId/Source/split IAP khớp, hoặc dòng đầu mà nó trùng |
+| `reproduction_iap_features.csv`, `reproduction_iap_confusion.csv`, `reproduction_ephishgen.csv` | Kết quả từng phép kiểm tái lập (cột `passed`) |
+| `reproduction_mismatch.csv` | Chỉ khi kiểm tái lập sai: các dòng lệch |
+| `scores_iap.npz`, `scores_ephishgen.npz` | Điểm dữ liệu ngoài (IAP: xác suất lớp dương; E-PhishGen: xác suất, riêng SVM là `decision_function`) |
+| `scores.csv.gz` | Mỗi email giữ lại × biến thể một dòng, cột `IAP:<model>` và `EPhishGen:<model>` |
+| `results.csv` | Mỗi Detector × Model × placeholder × header × Slice (`all`, `en`, `non_en`, `it`, `de`, `other`): n, FP, FPR (thư hợp lệ) và khoảng Wilson 95%, TP, recall (phishing) và khoảng Wilson, tỉ lệ bị gắn cờ và khoảng Wilson, precision, F1, ROC-AUC, AP, ngưỡng, cờ `primary` |
+| `results_primary.csv` | Các dòng `primary`: IAP MLP và E-PhishGen MLP trên `strip`+`bare`, mọi lát |
+| `manifest.json` | Trạng thái (`complete`, `refused`, `error`, `incomplete`), cấu hình, số dòng bị loại theo lý do, `near_check_skipped`, ngưỡng đã dùng, bản ghi từng bước, sai khác, hash output |
+
+Cách đọc: chỉ số chính là FPR trên thư hợp lệ (kèm khoảng Wilson), rồi recall trên phishing và các điểm không phụ thuộc
+ngưỡng (ROC-AUC, AP), cho tất cả, chỉ tiếng Anh và các ngôn ngữ khác. Ngưỡng của mọi detector được đọc từ đầu vào và
+bằng đúng từng bit giá trị trong manifest IAP hoặc `validation_results.csv` của 1b; không ngưỡng hay model nào được
+chọn trên dữ liệu ngoài. Tác giả E-PhishGen báo các detector đã train của họ chỉ đạt F1 0–0,73 trên bộ này trong khi
+LLM zero-shot phần lớn vượt 0,8: bộ dữ liệu ưu ái detector kiểu LLM, nên đừng đọc nó như một điểm "bền vững" chung.
+IAP được train chủ yếu trên tiếng Anh, nên lát `non_en` là ngoài phân phối ngôn ngữ cho cả hai detector. Không đặt các
+số này chung bảng với số chép từ bài báo. PhishFuzzer (pha 3b) không được chấm ở đây.
 
 ## Giới hạn cần biết
 

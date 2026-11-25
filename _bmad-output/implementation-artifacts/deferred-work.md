@@ -102,3 +102,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-ephishgen-ablation.md`
   summary: Add tests for ephishgen_ablation's final manifest 'complete' status (all 18 experiments) and for comparison_*.csv cleanup when the reference experiment is missing.
   evidence: Verification-gap review (pre-verified): no test reaches status complete or the skipped-comparison branch; the full reference run checks the status once, but nothing guards a regression.
+
+- source_spec: none
+  summary: Phase 3b — score the frozen IAP and E-PhishGen (1b) detectors on PhishFuzzer (DataPhish/PhishFuzzer 2dd52fd, CC BY-NC 4.0): Manual seeds with confidence intervals, spam slice reported as spam-flagged-as-phishing rate (Warranted non-IAP + Manual spam, not merged into FPR), rephrased variants of Manual seeds; drop seeds overlapping IAP (Nazario, CEAS, SpamAssassin) and their variants and Kaggle-derived rows; reuse the phase-3a external scorer.
+  evidence: Split from the phase-3 external-test intent on 2026-11-25 at the user's choice; E-PhishLLM (phase 3a) goes first and builds the shared frozen-model scorer and minimal-.eml builder.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-ephishllm-external-test.md`
+  summary: Clarify in the AGENTS.md root-tests sentence which venv ran test_ephishllm_external (its RunTest needs nltk) and add the phase-3a reference-run results once runs/<date>_external_test/ephishllm finishes.
+  evidence: Blind review B13: the 161/162 count sits under the root .venv command while the new module is said to run with .venv311, so it is unclear whether RunTest ran or skipped.
