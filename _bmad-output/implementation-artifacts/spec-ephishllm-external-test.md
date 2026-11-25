@@ -116,7 +116,7 @@ context: []
   - resume.
 - [x] `README.md` -- Vietnamese section: purpose, commands, outputs, variants, header disadvantage for IAP, LLM-favoured dataset caveat -- docs.
 - [x] `AGENTS.md` -- Where-things-are entry, then `node web/scripts/sync-docs.mjs` -- docs.
-- [ ] `runs/<date>_external_test/ephishllm/` -- full run with `.venv311` (the orchestrating session launches it after review) -- results.
+- [x] `runs/<date>_external_test/ephishllm/` -- full run with `.venv311` (the orchestrating session launches it after review) -- results.
 
 **Acceptance Criteria:**
 - Given the full run, when it finishes, then results_primary.csv shows, for IAP MLP and E-PhishGen MLP on strip+bare, the legitimate FPR with CI and the phishing recall with CI for all, en and non_en, and manifest.json lists the excluded counts by reason.
