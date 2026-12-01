@@ -851,6 +851,131 @@ LLM zero-shot phần lớn vượt 0,8: bộ dữ liệu ưu ái detector kiểu
 IAP được train chủ yếu trên tiếng Anh, nên lát `non_en` là ngoài phân phối ngôn ngữ cho cả hai detector. Không đặt các
 số này chung bảng với số chép từ bài báo. PhishFuzzer (pha 3b) không được chấm ở đây.
 
+## Kiểm tra ngoài trên PhishFuzzer (`phishfuzzer_test.py`)
+
+Pha 3b (spec `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`). Cùng hai detector đã đóng
+băng như pha 3a (IAP `runs/2026-11-08_baseline_v6_local`, 9 classifier ở ngưỡng `run_manifest`, MLP chính; E-PhishGen
+1b fit lại như 3a, ngưỡng validation 1b, MLP chính), chấm trên PhishFuzzer (DataPhish/PhishFuzzer commit `2dd52fd`,
+giấy phép **CC BY-NC 4.0**: chỉ dùng phi thương mại, phải trích dẫn Toth, Gruschka, Bisztray, "The Phish, The Spam,
+and The Valid", CYBERSEC 2026). Khác E-PhishLLM, PhishFuzzer có seed do người thu thập kèm Sender và danh sách URL
+thật, một lớp Spam riêng và 6 bản LLM viết lại mỗi seed, nên đo được IAP và E-PhishGen trên thư người thật chưa thấy,
+trên spam (ngoài phạm vi nhãn của cả hai) và khi bị viết lại. PhishFuzzer không bao giờ vào train, chọn ngưỡng hay
+chọn model. `phishfuzzer_test.py` import `external_test.py` và dùng lại các phép kiểm/hàm của nó, không sửa file đó.
+
+```powershell
+.venv311/Scripts/python.exe download_phishfuzzer.py                     # hoặc --source <thư mục chứa hai file JSON>
+.venv311/Scripts/python.exe phishfuzzer_test.py --list-scope            # số bản ghi theo nguồn/loại/phạm vi, không cần model
+.venv311/Scripts/python.exe phishfuzzer_test.py --output runs/<YYYY-MM-DD>_external_test/phishfuzzer [--workers 4]
+```
+
+- `download_phishfuzzer.py` tải hai file JSON ở gốc repo từ raw.githubusercontent.com tại commit
+  `2dd52fdc47589b15d8e2a35a1aa6e9e8bd68aae5`, ghim byte của git blob: `PhishFuzzer_emails_original_seed_v1.json`
+  (8.218.997 byte, SHA-256 `394d542e…0765`) và `PhishFuzzer_emails_entity_rephrased_v1.json` (48.159.145 byte,
+  SHA-256 `62f9c123…275d`). Ghi qua `.part` vào `external/phishfuzzer/` (git bỏ qua, không commit) kèm `manifest.json`
+  (repo, commit, giấy phép, trích dẫn, URL/hash/kích thước/ngày lấy và SHA-1 git blob của từng file). File đã có thì
+  chỉ kiểm lại offline, không gửi request; `--source <thư mục>` nhập bản sao có sẵn qua đúng phép kiểm đó; sai hash
+  hoặc kích thước thì exit 2 nêu tên file. `phishfuzzer_test.py` kiểm lại hash rồi mới đọc dữ liệu, chỉ như JSON.
+- `phishfuzzer_test.py` chạy bằng `.venv311` (nltk cho E-PhishGen; `getaddresses`/`parseaddr` strict cho khoá dedup và
+  cho cách đọc Sender) và tự chạy lại dưới `PYTHONHASHSEED=0`. Mặc định đọc `external/phishfuzzer`, export
+  `runs/2026-11-08_features_v6`, run IAP và run 1b như 3a.
+
+**Phạm vi theo Source của seed** (biến thể có Source riêng "Synthetic Entity-Seed Expansion 2026", nên luôn xét theo
+seed qua `Original_ID`; Source lạ thì dừng):
+
+| Seed | Số seed | Chấm | Biến thể |
+| --- | --- | --- | --- |
+| Manual | 103 phishing, 102 hợp lệ, 95 spam | lát `manual_seed` (spam Manual cũng vào lát `spam`) | 1.800 biến thể, lát `rephrased` |
+| Warranted* (05-2023, 06-2023, WarrantedSpamDataset) | 842 spam | lát `spam` (`warranted`) | không chấm (`variant_out_of_scope`) |
+| Spam Archive 2024-12 / 2025-06 | 121 spam | lát `spam` (`spam_archive`) | không chấm (`variant_out_of_scope`) |
+| Nazario, CEAS_08, SpamAssassin.csv, spam_assassin.csv, Kaggle SpamAssasin.csv | 2.037 | loại (`source_out_of_scope`): trùng nguồn train của IAP hoặc nguồn gốc không rõ | loại (`source_out_of_scope`) |
+
+**Email và biến thể.** Mỗi bản ghi thành một `.eml` tối thiểu như 3a (compat32, Subject mã hoá RFC 2047 khi không phải
+ASCII, `text/plain; charset="utf-8"`, body UTF-8 8-bit), theo hai trục:
+
+| Biến thể | Vai trò | Cách dựng |
+| --- | --- | --- |
+| `urls` | URL, **chính** | Các mục trong trường `URL` chưa là chuỗi con của Body được thêm sau một dòng trống, mỗi URL một dòng, không lặp (URL Manual phần lớn chỉ nằm trong `URL`) |
+| `body_only` | URL, chẩn đoán | Body nguyên trạng |
+| `sender` | header, **chính** | `From` = Sender (tên hiển thị không ASCII mã hoá RFC 2047), cùng `To`/`Date` cố định của 3a. Sender rỗng hoặc mà `email.utils.parseaddr` strict không ra địa chỉ ASCII có `@` (ví dụ có dấu phẩy trong tên, `a@b<c@d>`, chỉ có tên) thì dùng người gửi cố định của 3a; số dòng mỗi loại ghi trong `sender_status` |
+| `bare` | header, chẩn đoán | Chỉ `Subject`, `MIME-Version`, `Content-Type` |
+
+`body_only`+`bare` so được với `strip`+`bare` của 3a. Tên file đính kèm (`File`) **không** được dựng thành đính kèm
+MIME (sai khác ghi trong manifest), nên feature đính kèm của IAP không thấy đính kèm nào; các header thật khác
+(Received, Message-ID, Reply-To, kết quả xác thực) đều thiếu. Field của E-PhishGen phải giống hệt giữa hai biến thể
+header (khác thì từ chối).
+
+**Loại trùng trước khi chấm** (theo thứ tự; mỗi dòng bị loại ghi trong `excluded.csv` với lý do): `exact_iap` (khoá
+dedup của biến thể bất kỳ trùng `_dedup_key` của export), `near_iap` (shingle 8 token, **cả hai phía token hoá bằng
+chính bộ làm sạch của export** `pipeline_cache._process` → `_clean_text`, tách theo khoảng trắng; phía export là
+`text_<split>.jsonl.gz` nguyên trạng; lấy tỉ lệ chứa lớn hơn của text `urls` và `body_only`; loại khi ≥ 0,8 trong
+**một** text đã export), `seed_excluded` (biến thể của seed đã bị loại), `internal_duplicate` (cả bốn khoá dedup bằng
+nhau; giữ dòng đầu, seed trước biến thể). Dòng dưới 8 token được giữ và đếm là `near_check_skipped`.
+
+**Kiểm tái lập trước khi ghi bất kỳ điểm nào của dữ liệu ngoài** đúng như 3a (`external_test.run_checks`,
+`refit_and_score`, `compare_reference`): hash tĩnh, 200 email test trích lại có 134 cột kỹ thuật khớp trong 1e-5 và
+nhãn MLP giống hệt, 9 ma trận nhầm lẫn; điểm test E-PhishGen fit lại lệch ≤ 1e-6 với nhãn giống hệt. Sai thì exit 2 và
+ghi `reproduction_mismatch.csv`. Năm bước `prepare`, `checks`, `ephishgen`, `iap`, `metrics` chạy tiếp khi
+`run_config.json` khớp hoàn toàn; `run_config.json` khoá hash hai file dữ liệu, export, run IAP, run 1b, quy tắc phạm
+vi, biến thể, tham số loại trùng/dung sai, hash code (`phishfuzzer_test.py`, `download_phishfuzzer.py`,
+`external_test.py`, `download_ephishllm.py`, `ephishgen_iap.py`, `ephishgen_baseline.py`, `evaluate.py`,
+`preprocess.py`, `pipeline_cache.py`, `train.py`, `load_data.py`, `replicate_ephishgen.py`), `PYTHONHASHSEED` và phiên
+bản thư viện.
+
+| File | Nội dung |
+| --- | --- |
+| `emails.zip` | `.eml` của mọi dòng trong phạm vi × 4 biến thể (`<No.>_<url>_<header>.eml`) |
+| `rows.csv` | Mỗi dòng trong phạm vi: kind (`seed`/`rephrased`), `Original_ID`, Type, họ nguồn, ngôn ngữ, `Entity_Type`/`Length_Type`, số URL trong danh sách và đã thêm, `sender_status`, số shingle, tỉ lệ chứa lớn nhất, giữ hay bị loại |
+| `excluded.csv` | Mọi bản ghi bị loại (kể cả ngoài phạm vi): `reason`, biến thể khớp, tỉ lệ chứa, RecordId/Source/split IAP khớp, dòng đầu mà nó trùng, lý do của seed |
+| `reproduction_*.csv`, `scores_iap.npz`, `scores_ephishgen.npz`, `scores.csv.gz` | Như 3a, khoá theo `No.` và biến thể `url`/`header` |
+| `results.csv` | Detector × Model × url × header × Slice/Subslice × Language (`all`, `en`): FPR trên Valid và recall trên Phishing kèm khoảng Wilson 95%, precision, F1, ROC-AUC, AP (chỉ Phishing ∪ Valid, khi có cả hai lớp); `spam_flag_rate` (spam bị gắn cờ phishing) kèm khoảng Wilson, **không bao giờ gộp vào FPR**; với lát `rephrased`: `seed_agreement` (tỉ lệ biến thể có nhãn bằng nhãn của chính seed của nó, cùng detector/model/biến thể email). Lát: `manual_seed`; `spam` (`all`, `manual`, `warranted`, `spam_archive`); `rephrased` (`all`, `entity:well_known`/`fabricated`, `length:short`/`medium`/`long`) |
+| `results_primary.csv` | IAP MLP và E-PhishGen MLP trên `urls`+`sender`, mọi lát |
+| `manifest.json` | Trạng thái, cấu hình, phạm vi và số loại theo lý do, `sender_status`, ngưỡng, bản ghi từng bước, sai khác, hash output |
+
+**Run tham chiếu `runs/2026-12-01_external_test/phishfuzzer`** (ngày 2026-12-01, khoảng 29 phút với 4 worker:
+`prepare` 1 phút, `checks` 9 phút, `ephishgen` 17 phút, `iap` 2,5 phút; `status` `complete`). Kiểm tái lập: IAP 200/200
+email đạt (feature kỹ thuật lệch 0,0, Doc2Vec lệch tới 0,018 như 3a, không chặn), 0 nhãn đổi ở cả 9 classifier, 9/9 ma
+trận nhầm lẫn khớp; E-PhishGen fit lại lệch lớn nhất 4,4e-16, 0 nhãn khác. Phạm vi: 1.263 seed và 1.800 biến thể được
+dựng; giữ 3.001 dòng (seed Manual 101 phishing, 102 hợp lệ, 94 spam; lát spam 1.016 = 94 Manual + 803 Warranted + 119
+Spam Archive; 1.782 biến thể = 606 phishing, 612 hợp lệ, 564 spam). Bị loại: 42 `internal_duplicate` (39 seed
+Warranted trùng một seed Warranted khác, 1 seed Spam Archive trùng một seed Spam Archive khác, 1 seed spam và 1 seed
+phishing Manual trùng một seed Manual khác), 2
+`near_iap` (seed phishing Manual 82 chứa 0,89 trong một email `phishing_pot` của validation; seed Spam Archive 2194
+chứa 0,97 trong một email `phishing_pot` của train), 18 `seed_excluded`, không dòng nào `exact_iap`. Lưu ý: 51 seed
+Warranted còn giữ có tỉ lệ chứa 0,5–0,8 với một email train của IAP (cao nhất 0,797), nên lát `spam:warranted` không
+hoàn toàn ngoài phân phối. Sender không parse được: 36 dòng đã dựng (23 seed, 13 biến thể), trong đó 35 dòng còn giữ
+(22 seed, 13 biến thể); Sender rỗng: 6 biến thể (đều còn giữ). Các dòng này dùng người gửi cố định; 69 dòng (đã dựng,
+đều còn giữ) có tên mã hoá RFC 2047.
+
+Số chính (`urls`+`sender`, model chính, mọi ngôn ngữ; ngưỡng IAP MLP là 0,0167 của validation):
+
+| Lát | IAP MLP | E-PhishGen MLP |
+| --- | --- | --- |
+| `manual_seed` FPR (Valid, n = 102) | 0,863 [0,783; 0,916] | 0,676 [0,581; 0,759] |
+| `manual_seed` recall (Phishing, n = 101) | 0,931 [0,864; 0,966] | 0,733 [0,639; 0,809] |
+| `manual_seed` ROC-AUC / AP | 0,716 / 0,770 | 0,531 / 0,547 |
+| `spam` spam_flag_rate (n = 1.016) | 0,595 [0,565; 0,625] | 0,459 [0,428; 0,489] |
+| … manual / warranted / spam_archive | 0,670 / 0,540 / 0,908 | 0,404 / 0,426 / 0,723 |
+| `rephrased` FPR (n = 612) / recall (n = 606) | 0,866 / 0,916 | 0,863 / 0,888 |
+| `rephrased` ROC-AUC / seed_agreement | 0,727 / 0,805 | 0,534 / 0,738 |
+
+Cách đọc: trên thư hợp lệ do người thu thập (nhiều thư là thông báo giao dịch, bảo mật, gia hạn dịch vụ; 15 thư tiếng
+Na Uy/Hungary), cả hai detector gắn cờ phần lớn thư hợp lệ ở ngưỡng validation của mình; IAP vẫn xếp hạng tốt hơn ngẫu
+nhiên (ROC-AUC 0,72), còn E-PhishGen gần như ngẫu nhiên (0,53; không model E-PhishGen nào vượt 0,531 trên seed Manual).
+Tiếng Anh không khác nhiều (IAP MLP `en`: FPR 0,851, recall 0,922, ROC-AUC 0,719). Chẩn đoán cho thấy IAP dựa vào URL
+và Sender: trên seed Manual, `body_only`+`bare` cho IAP MLP FPR 0,618, recall 0,475, ROC-AUC 0,399 (dưới ngẫu nhiên),
+thêm riêng URL (`urls`+`bare`) cho ROC-AUC 0,616, thêm riêng Sender (`body_only`+`sender`) 0,590, cả hai 0,716;
+E-PhishGen gần như không đổi theo trục URL (`body_only`+`bare`: FPR 0,686, recall 0,743, ROC-AUC 0,529). So với
+`strip`+`bare` của 3a (IAP MLP `en`: FPR 0,048, recall 0,324), `body_only`+`bare` trên seed Manual tiếng Anh cho IAP MLP
+FPR 0,598 và recall 0,422. Đây chỉ là quan sát: hai tập khác nhau cả về thành phần thư, cách xử lý placeholder và cỡ
+mẫu, nên không quy được chênh lệch FPR cho việc thư do người hay LLM viết. Spam bị gắn cờ phishing nhiều (IAP 0,60, E-PhishGen 0,46; Spam Archive 2024–2025 tới 0,91 với IAP), báo
+riêng, không tính vào FPR. Khi bị LLM viết lại, nhãn của IAP MLP giữ như seed ở 80,5% biến thể, E-PhishGen 73,8%.
+Khoảng Wilson của lát `rephrased` và các sub-slice của nó coi 6 biến thể của cùng một seed là độc lập nên hẹp hơn thực
+tế, còn `seed_agreement` gộp chung biến thể Phishing, Valid và Spam. Các
+classifier IAP khác đổi điểm làm việc chứ không cứu được tình hình (ví dụ AdaBoost FPR 0,137 nhưng recall 0,257; KNN
+FPR 0,451, recall 0,653). Mẫu nhỏ (khoảng 100 thư mỗi lớp seed, biến thể của cùng seed không độc lập): đọc khoảng
+Wilson, đừng đọc chữ số thứ ba. Không đặt các số này chung bảng với số chép từ bài báo PhishFuzzer (họ chấm LLM, ba
+lớp, phạm vi khác).
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.

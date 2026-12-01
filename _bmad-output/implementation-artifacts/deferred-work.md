@@ -106,7 +106,29 @@
 - source_spec: none
   summary: Phase 3b — score the frozen IAP and E-PhishGen (1b) detectors on PhishFuzzer (DataPhish/PhishFuzzer 2dd52fd, CC BY-NC 4.0): Manual seeds with confidence intervals, spam slice reported as spam-flagged-as-phishing rate (Warranted non-IAP + Manual spam, not merged into FPR), rephrased variants of Manual seeds; drop seeds overlapping IAP (Nazario, CEAS, SpamAssassin) and their variants and Kaggle-derived rows; reuse the phase-3a external scorer.
   evidence: Split from the phase-3 external-test intent on 2026-11-25 at the user's choice; E-PhishLLM (phase 3a) goes first and builds the shared frozen-model scorer and minimal-.eml builder.
+  resolved: 2026-12-01 spec-phishfuzzer-external-test.md; phishfuzzer_test.py, download_phishfuzzer.py and the reference run runs/2026-12-01_external_test/phishfuzzer (status complete).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
+  summary: Decide whether a Sender that strict email.utils.parseaddr rejects (comma in the display name, `a@b<c@d>`, name-only, "X on behalf of Y") should be kept verbatim in From instead of falling back to the constant phase-3a sender.
+  evidence: The reference run used the fallback for unparsable Senders on 36 built rows (23 seeds, 13 variants), 35 of them kept (22 seeds: 8 Manual phishing, 9 Manual spam, 4 Manual valid, 1 Spam Archive; 13 variants), as the spec requires, so the IAP header features lose real sender evidence on those rows.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
+  summary: Add a real-data positive control for the near check by running it on the out-of-scope Nazario seeds (expected to overlap the IAP nazario source) and report how many it catches.
+  evidence: The reference run found 0 exact and 2 near overlaps among in-scope rows; the offline tests prove the check fires, but no real-data control shows its recall on known overlapping corpora.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-ephishllm-external-test.md`
   summary: Clarify in the AGENTS.md root-tests sentence which venv ran test_ephishllm_external (its RunTest needs nltk) and add the phase-3a reference-run results once runs/<date>_external_test/ephishllm finishes.
   evidence: Blind review B13: the 161/162 count sits under the root .venv command while the new module is said to run with .venv311, so it is unclear whether RunTest ran or skipped.
+  resolved: 2026-12-01 checked against AGENTS.md; it now states that the root .venv also has nltk 3.10.3 so test_ephishllm_external's RunTest runs there, and its E-PhishLLM entry carries the runs/2026-11-25_external_test/ephishllm reference results.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
+  summary: Add a fixed-operating-point diagnostic to the PhishFuzzer results (recall at fixed FPR, FPR at fixed recall, threshold set on PhishFuzzer and labelled diagnostic) to separate the validation-threshold shift from ranking weakness behind the 0.86 FPR.
+  evidence: Blind review B8 (verdict medium): IAP MLP's validation threshold is 0.0167 and manual_seed FPR is 0.863 while ROC-AUC is 0.716, so part of the FPR may be a threshold effect; phase 2 already has comparison_operating_points.csv for this purpose, 3b has nothing equivalent.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
+  summary: Correct the AGENTS.md phase-3b entry, which says one unit-test case is skipped on the root .venv; test_sender_fallback_and_encoding only guards one assertion with iap.getaddresses_is_strict() (used as the indicator for strict parseaddr), it never calls skipTest.
+  evidence: Blind review B9: tests/test_phishfuzzer_external.py uses a conditional assertion, so the root suite still reports only the QR skip and all module tests run on the root .venv.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
+  summary: List in the AGENTS.md phase-3b entry all 12 code files hash-pinned by phishfuzzer_test.CODE_FILES (adding ephishgen_iap.py, ephishgen_baseline.py, evaluate.py, preprocess.py, pipeline_cache.py, train.py, load_data.py, replicate_ephishgen.py), so agents know that editing any of them refuses runs/2026-12-01_external_test/phishfuzzer on resume.
+  evidence: Blind review B10: the 1b and 3a entries list their pinned files; the 3b entry names only external_test.py and download_ephishllm.py.
