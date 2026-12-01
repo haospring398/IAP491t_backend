@@ -464,6 +464,101 @@ $F = "runs/2026-11-08_features_v6"; $O = "runs/2026-11-09_dataset_ablation"
       dòng XSS theo heuristic khác với 4.716 mẫu XSS trong Table 2 của bài báo (theo số liệu nhóm đọc từ bài báo).
       Không báo cáo con số heuristic như số mẫu XSS thật.
 
+## Ablation theo khối đầu vào trên test (`block_ablation.py`)
+
+Trả lời RQ2 (Doc2Vec, feature kỹ thuật hay cả hai) trên **tập test** (spec
+`_bmad-output/implementation-artifacts/spec-test-block-ablation.md`). `ablation_validation.csv` của
+`runs/2026-11-08_baseline_v6_local` chỉ chấm trên validation (chính tập đã chọn siêu tham số và ngưỡng), chỉ cho
+XGBoost, và hai nhánh một khối dùng lại siêu tham số của nhánh kết hợp; run đó cũng không lưu mảng train.
+
+```powershell
+.venv/Scripts/python.exe block_ablation.py --export runs/2026-11-08_features_v6 --reference runs/2026-11-09_dataset_ablation/reference --output runs/2026-11-28_block_ablation
+```
+
+- **Vector hoá một lần**, đúng như thí nghiệm `reference` của ablation theo dataset (E3): `train.vectorize` trên bản
+  xuất v6, seed 42, Doc2Vec 40 epoch, `PYTHONHASHSEED=0` (script tự khởi động lại nếu cần). Mảng được lưu vào
+  `arrays/X_<split>.npy`, `arrays/y_<split>.npy` kèm SHA-256 trong `run_config.json` (khoảng 1,6 giờ). Chạy bằng
+  `.venv` ở gốc (Python 3.11.2, cùng phiên bản thư viện với E3).
+- **12 ô** = {XGBoost, Random Forest, MLP, Logistic Regression} × {`combined` (cột 0–233), `doc2vec_only` (cột 0–99),
+  `engineered_only` (cột 100–233)}, cắt từ **cùng** các mảng. Mỗi ô tune lưới ứng viên riêng của
+  `train.build_candidates` (XGBoost 6, Random Forest 2, MLP 2, Logistic Regression 1) bằng `train.tune_classifiers`
+  và chọn ngưỡng riêng trên validation (`evaluate.select_threshold`, recall lớn nhất với precision ≥ 0,9), rồi chấm
+  test đúng một lần. Nhãn test không bao giờ chọn ngưỡng hay ứng viên. Không lưu model.
+- **Kiểm tái lập E3 trước mọi ô một khối.** Bốn ô `combined` phải cho điểm test lệch `reference/test_scores.npz`
+  (float32) không quá 1e-6, không nhãn nào đổi ở ngưỡng của reference (so ở float32), cùng ngưỡng và cùng ứng viên
+  được chọn, và đúng TN/FP/FN/TP trong `test_overall.csv` của reference. Sai thì dừng với exit 2,
+  `run_config.json` ghi `reproduces_reference: false` và chi tiết từng classifier (khoá `reproduction`). Run gắn với
+  E3, **không** phải với E1 (`runs/2026-11-08_baseline_v6_local`), vì E1 không ghi hash seed: không gọi kết quả này
+  là số của E1. Chỉ có một seed (42); độ dao động theo seed lấy từ `reference_seed43`/`reference_seed44` của E3
+  (`runs/2026-11-09_dataset_ablation/seed_spread.csv`).
+- **Chạy tiếp theo từng ô** (`cells/<đầu vào>/<classifier>/cell.json`, `test_scores.npy`, `validation_results.csv`):
+  chạy lại đúng lệnh thì bỏ qua bước vector hoá (mảng phải khớp SHA-256, lệch thì exit 2) và các ô đã xong. Thư mục
+  output phải mới hoặc có marker `block_ablation.json` của cùng bản xuất; `run_config.json` khoá hash bản xuất, hash và
+  đường dẫn reference, seed, số epoch, `PYTHONHASHSEED`, hash code (`block_ablation.py`, `train.py`, `evaluate.py`,
+  `dataset_ablation.py`, `preprocess.py`, `pipeline_cache.py`, `load_data.py`) và phiên bản thư viện; khác thì exit 2
+  và không ghi gì. File `lock` chặn hai tiến trình cùng thư mục (xoá tay nếu tiến trình trước bị ngắt).
+
+| File | Nội dung |
+| --- | --- |
+| `results_overall.csv` | Mỗi đầu vào × classifier một dòng: ứng viên, ngưỡng, precision/recall/F2/AP trên validation, rồi trên test Recall, Precision, F1, F2, FPR, ROC-AUC, AP, TN/FP/FN/TP |
+| `results_by_group.csv` | Như trên, theo nhóm dataset (`dataset_ablation.test_metrics`): recall nhóm dương, FPR nhóm hợp lệ, Pair-ROC-AUC/Pair-AP |
+| `paired_tests.csv` | Mỗi classifier × khối × chỉ số (ROC-AUC, AP, Recall, FPR): `Delta` = combined − khối, khoảng 95% từ 1.000 lần bootstrap cặp theo cụm `_group` của test (seed 0, cùng các lần bốc cho mọi ô), và p McNemar chính xác trên các dòng mà đúng một bên đúng |
+| `test_scores.npz` | Điểm test của 12 ô, khoá `<đầu vào>__<classifier>` |
+| `run_config.json` | Cấu hình đã khoá, hash mảng, kết quả kiểm tái lập, trạng thái (`running`, `complete`, `reproduction_failed`, `refused`, `failed`), hash output |
+
+Cách đọc:
+
+- Recall và FPR của mỗi ô ở ngưỡng validation của chính ô đó; ROC-AUC và AP không phụ thuộc ngưỡng.
+- `Delta` trong `paired_tests.csv` = combined − khối. Với ROC-AUC, AP và Recall, `Delta` dương nghiêng về combined;
+  với FPR, `Delta` âm mới nghiêng về combined.
+- `McNemar-p` kiểm tính đúng của nhãn, mỗi arm ở ngưỡng validation của chính nó. Vì vậy nó giống hệt nhau trên cả
+  bốn dòng chỉ số của cùng một classifier × khối. McNemar coi các dòng là độc lập, nên quá lạc quan (p nhỏ hơn thực)
+  khi có cụm gần trùng, khác với khoảng tin cậy bootstrap theo cụm (cụm gần trùng không độc lập).
+- 32 khoảng tin cậy và 8 giá trị p **chưa hiệu chỉnh** cho so sánh bội.
+- Khoảng tin cậy chỉ phản ánh dao động do lấy mẫu tập test: model và ngưỡng được giữ cố định. Độ dao động theo seed
+  của E3 (`reference_seed43`/`reference_seed44`) chỉ có cho đầu vào kết hợp, không có cho hai nhánh một khối.
+- Cột feature kỹ thuật gồm cả các feature có thể đại diện cho thời đại/nguồn của email (`train.ERA_PROXY_FEATURES`),
+  nên `engineered_only` và `combined` có thể phản ánh một phần việc nhận ra nguồn chứ không chỉ phishing.
+- Các cột thêm của `results_overall.csv`:
+  - `Columns`: khoảng cột của đầu vào trong mảng (ví dụ `100-233`);
+  - `threshold_constraint_met`: `false` nghĩa là không ngưỡng nào đạt precision ≥ 0,9 trên validation và ngưỡng dự
+    phòng theo F2 đã được dùng;
+  - `Selected-on-validation-within-input`: classifier tốt nhất của đầu vào đó theo `evaluate.validation_rank`;
+  - `convergence_warning`: ứng viên thắng có cảnh báo hội tụ khi fit;
+  - `Accuracy`, `FNR`: từ `evaluate.classification_metrics`, trên test ở ngưỡng của ô.
+
+**Run tham chiếu `runs/2026-11-28_block_ablation`** (28/11/2026, khoảng 2 giờ 15 phút, trong đó vector hoá 1,64 giờ;
+`status: complete`, `reproduces_reference: true`). Cả 4 ô `combined` tái lập reference E3: max |Δ điểm| 0 (XGBoost,
+MLP, Logistic Regression) và 3e-8 (Random Forest), 0 nhãn đổi, cùng ngưỡng, cùng ứng viên và cùng TN/FP/FN/TP. Test
+78.398 dòng (13.048 dương); mọi ô đạt precision ≥ 0,9 trên validation, không ô nào có cảnh báo hội tụ.
+
+| Classifier | Đầu vào | Recall | FPR | ROC-AUC | AP | FN |
+| --- | --- | --- | --- | --- | --- | --- |
+| MLP | combined | 0,9972 | 0,0224 | 0,9994 | 0,9972 | 36 |
+| MLP | doc2vec_only | 0,9671 | 0,0222 | 0,9968 | 0,9866 | 429 |
+| MLP | engineered_only | 0,9749 | 0,0208 | 0,9938 | 0,9835 | 328 |
+| XGBoost | combined | 0,9922 | 0,0211 | 0,9992 | 0,9967 | 102 |
+| XGBoost | doc2vec_only | 0,8903 | 0,0182 | 0,9906 | 0,9633 | 1.431 |
+| XGBoost | engineered_only | 0,9753 | 0,0211 | 0,9970 | 0,9902 | 322 |
+| Random Forest | combined | 0,9877 | 0,0218 | 0,9985 | 0,9944 | 161 |
+| Random Forest | doc2vec_only | 0,9004 | 0,0190 | 0,9890 | 0,9601 | 1.299 |
+| Random Forest | engineered_only | 0,9880 | 0,0214 | 0,9983 | 0,9941 | 157 |
+| Logistic Regression | combined | 0,9319 | 0,0214 | 0,9937 | 0,9749 | 889 |
+| Logistic Regression | doc2vec_only | 0,6598 | 0,0151 | 0,9763 | 0,8995 | 4.439 |
+| Logistic Regression | engineered_only | 0,7649 | 0,0151 | 0,9690 | 0,9104 | 3.068 |
+
+- Kết hợp tốt hơn từng khối, khoảng 95% bootstrap theo cụm của `Delta` ROC-AUC và Recall không chứa 0, với XGBoost,
+  MLP và Logistic Regression. Ví dụ MLP: ROC-AUC +0,0026 [0,0020; 0,0032] so với doc2vec_only và +0,0056 [0,0045;
+  0,0068] so với engineered_only; recall +0,030 và +0,022.
+- Random Forest là ngoại lệ: combined và engineered_only không phân biệt được (ROC-AUC +0,0003 [−0,0001; 0,0008],
+  recall −0,0003 [−0,0036; 0,0042], McNemar p = 0,41).
+- Khối nào mạnh hơn tùy classifier: với cây (XGBoost, Random Forest) feature kỹ thuật mạnh hơn hẳn Doc2Vec; với MLP
+  thì doc2vec_only có ROC-AUC cao hơn engineered_only (0,9968 so với 0,9938), dù recall ở ngưỡng thấp hơn.
+- Ở ngưỡng precision ≥ 0,9, khác biệt nằm ở recall; trong cùng một classifier, FPR của combined và của từng khối chênh
+  nhau không quá 0,7 điểm phần trăm.
+- Đây là kết quả trong cùng phân phối (split ngẫu nhiên, một seed). Nó không cho biết khối nào mang tín hiệu chuyển
+  được sang nguồn mới; câu hỏi đó cần ablation khối khi bỏ nguồn.
+
 ## Tái lập baseline E-PhishGen (`replicate_ephishgen.py`)
 
 Bước 1a của kế hoạch benchmark (spec `_bmad-output/implementation-artifacts/spec-ephishgen-replication.md`):

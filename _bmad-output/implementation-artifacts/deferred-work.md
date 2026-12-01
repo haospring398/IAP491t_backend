@@ -121,6 +121,11 @@
   evidence: Blind review B13: the 161/162 count sits under the root .venv command while the new module is said to run with .venv311, so it is unclear whether RunTest ran or skipped.
   resolved: 2026-12-01 checked against AGENTS.md; it now states that the root .venv also has nltk 3.10.3 so test_ephishllm_external's RunTest runs there, and its E-PhishLLM entry carries the runs/2026-11-25_external_test/ephishllm reference results.
 
+- source_spec: `_bmad-output/implementation-artifacts/spec-test-block-ablation.md`
+  summary: Update the AGENTS.md root-tests sentence with a root-suite result that includes tests/test_block_ablation.py, together with the reference-run numbers of runs/2026-11-28_block_ablation.
+  evidence: Blind review BH13: the "Running and verifying" root-suite count still ends at 2026-11-25 (161/162) although the new module adds 13+ tests.
+  resolved: 2026-12-01 checked against AGENTS.md; it records the 2026-11-28 root-suite result including tests/test_block_ablation.py (191 of 192, QR skipped) and the runs/2026-11-28_block_ablation reference results in its block-ablation entry.
+
 - source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
   summary: Add a fixed-operating-point diagnostic to the PhishFuzzer results (recall at fixed FPR, FPR at fixed recall, threshold set on PhishFuzzer and labelled diagnostic) to separate the validation-threshold shift from ranking weakness behind the 0.86 FPR.
   evidence: Blind review B8 (verdict medium): IAP MLP's validation threshold is 0.0167 and manual_seed FPR is 0.863 while ROC-AUC is 0.716, so part of the FPR may be a threshold effect; phase 2 already has comparison_operating_points.csv for this purpose, 3b has nothing equivalent.
