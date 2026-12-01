@@ -137,3 +137,39 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-phishfuzzer-external-test.md`
   summary: List in the AGENTS.md phase-3b entry all 12 code files hash-pinned by phishfuzzer_test.CODE_FILES (adding ephishgen_iap.py, ephishgen_baseline.py, evaluate.py, preprocess.py, pipeline_cache.py, train.py, load_data.py, replicate_ephishgen.py), so agents know that editing any of them refuses runs/2026-12-01_external_test/phishfuzzer on resume.
   evidence: Blind review B10: the 1b and 3a entries list their pinned files; the 3b entry names only external_test.py and download_ephishllm.py.
+
+- source_spec: none
+  summary: Phase 4 baseline — SpamAssassin 4.0.2 / Rspamd run offline (network and DNS tests disabled) on the v6 split, using the score as the detector output with the threshold chosen on validation.
+  evidence: Split from the phase-4 intent on 2026-12-01 at the user's choice (DistilBERT first); each baseline is an independently shippable run.
+
+- source_spec: none
+  summary: Phase 4 baseline — PILFER (classic phishing feature set) trained on the v6 split with the threshold chosen on validation.
+  evidence: Split from the phase-4 intent on 2026-12-01 at the user's choice (DistilBERT first).
+
+- source_spec: none
+  summary: Phase 4 baseline — an open-weights LLM scored zero-shot on the v6 test split (and validation for any threshold), within the 6 GB RTX 3060 limit.
+  evidence: Split from the phase-4 intent on 2026-12-01 at the user's choice (DistilBERT first).
+
+- source_spec: none
+  summary: Phase 4 baselines — Bountakas et al., Bogofilter and ClamAV on the v6 split.
+  evidence: Split from the phase-4 intent on 2026-12-01 at the user's choice (DistilBERT first).
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
+  summary: Add a test-world row with a lone surrogate (e.g. '\ud800' in a subject) to tests/test_distilbert_baseline.py, asserting the run completes, rows_with_surrogates_replaced == 1 and the row's tokens equal those of the text with U+FFFD.
+  evidence: Verification-gap review V4: no test input contains a surrogate, so removing SURROGATE.sub or its count in tokenize_stage passes every test; the v6 split has 0 such rows, so the reference run does not depend on it.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
+  summary: Add to the AGENTS.md phase-4a entry an explicit "never edit them for it" rule for its 11 hash-pinned code files (block_ablation.py included), as the 1b/3a entries do.
+  evidence: Blind review B7: the entry lists the pinned files but not the rule; editing block_ablation.py would refuse runs/2026-12-01_distilbert on resume. Same gap as the 3b B10 entry above.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
+  summary: Complete the README folder tree: add block_ablation.py, phishfuzzer_test.py, download_phishfuzzer.py and tests test_block_ablation.py, test_phishfuzzer_external.py.
+  evidence: Blind review B16: pre-existing omission from the block-ablation and 3b commits, not caused by 4a.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
+  summary: Carry the README caveat into the AGENTS.md phase-4a entry that McNemar treats test rows as independent and is more optimistic than the cluster bootstrap.
+  evidence: Blind review B17: AGENTS.md cites "McNemar p 0.80" and "p 2.6e-23" bare.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
+  summary: On resume, distilbert_baseline.run should drop stale refusal/error/traceback/comparison/outputs_sha256 keys from run_config.json before the new invocation writes its state.
+  evidence: Edge review E3: update_state merges keys, so a failed-then-resumed run ends with status complete next to an old traceback. Deferred because editing distilbert_baseline.py changes the code hash pinned by runs/2026-12-01_distilbert; do it with the next rerun.

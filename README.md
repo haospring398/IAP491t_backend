@@ -34,10 +34,12 @@ PhishingEmailDetection/
 ├── ephishgen_ablation.py     # 18 thí nghiệm ablation theo nguồn cho baseline E-PhishGen, so độ sụt với IAP
 ├── download_ephishllm.py     # tải + kiểm ephishLLM.json (E-PhishLLM) về external/ephishllm/ (git bỏ qua)
 ├── external_test.py         # chấm detector IAP và E-PhishGen đã đóng băng trên E-PhishLLM (dữ liệu ngoài)
+├── download_distilbert.py    # tải + kiểm trọng số distilbert-base-uncased (commit ghim) về external/distilbert/
+├── distilbert_baseline.py    # fine-tune DistilBERT trên split v6, so với MLP của IAP và E-PhishGen (pha 4a)
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1071,6 +1073,105 @@ FPR 0,451, recall 0,653). Mẫu nhỏ (khoảng 100 thư mỗi lớp seed, biế
 Wilson, đừng đọc chữ số thứ ba. Không đặt các số này chung bảng với số chép từ bài báo PhishFuzzer (họ chấm LLM, ba
 lớp, phạm vi khác).
 
+## Baseline DistilBERT trên split IAP (`distilbert_baseline.py`)
+
+Pha 4a (spec `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`): fine-tune `distilbert-base-uncased`
+làm baseline chỉ dùng văn bản, mạnh hơn TF-IDF, trên **đúng** split v6 (cùng dòng train/validation/test với IAP và
+1b), để kiểm xem feature kỹ thuật của IAP có thêm giá trị so với một transformer hiện đại hay không.
+
+```powershell
+.venv/Scripts/python.exe download_distilbert.py
+.venv/Scripts/python.exe distilbert_baseline.py --output runs/2026-12-01_distilbert
+```
+
+- **Trọng số**: `download_distilbert.py` tải đúng 5 file (`config.json`, `vocab.txt`, `tokenizer.json`,
+  `tokenizer_config.json`, `model.safetensors`) của `distilbert/distilbert-base-uncased` tại commit
+  `12040accade4e8a0f71eabdb258fecc2e7e948be` vào `external/distilbert/` (git bỏ qua, không commit), kiểm kích thước
+  và SHA-256 ghim trong script (SHA-256 của `model.safetensors` là oid LFS do huggingface.co công bố; 4 file còn lại
+  khớp git blob SHA-1 của API lúc ghim). File đã có thì kiểm lại offline, không gửi request; thư mục có file lạ (ví
+  dụ `pytorch_model.bin`) bị từ chối. Mỗi lần chạy, `distilbert_baseline.py` kiểm lại thư mục rồi mới nạp bằng
+  `local_files_only=True`, `use_safetensors=True` (không pickle). Sai một file thì exit 2, nêu tên file, không train.
+- **Văn bản**: `subject + "\n\n" + body` lấy từ `fields_<split>.jsonl.gz` của run 1b
+  (`runs/2026-11-24_ephishgen_tfidf`, đã đọc lại từ email thô, hash ghim trong manifest 1b, thẳng hàng RecordId với
+  export). Subject và body đều trống thì là chuỗi rỗng (`[CLS] [SEP]`), vẫn giữ và được đếm. Cắt phần đầu còn 512
+  token. Surrogate lẻ (byte header 8-bit) được thay bằng U+FFFD (normalizer của BERT xoá ký tự này). Để tokenize
+  nhanh, văn bản dài được cắt tại khoảng trắng trước ký tự thứ 16.384; nếu phần đầu không đủ 510 token thì tokenize
+  lại cả văn bản, nên kết quả giống hệt `tokenizer(text, truncation=True, max_length=512)` (test kiểm, và 3.300 email
+  validation thật cho 0 khác biệt).
+- **Train**: PyTorch thuần (không Trainer/accelerate), fp16 autocast, AdamW lr 3e-5, weight decay 0,01 (trừ bias và
+  LayerNorm), warmup tuyến tính 6% rồi giảm tuyến tính về 0, clip gradient 1,0, batch 16, 2 epoch, loss cross-entropy
+  không trọng số. Seed 42 cho Python, NumPy, torch; thứ tự xáo và RNG torch của epoch k seed bằng 42 + k để chạy tiếp
+  được từ đầu epoch. Kernel GPU (cuDNN/cuBLAS, fp16) không tất định: chạy lại cho điểm gần giống chứ không giống từng
+  bit, và không có độ dao động theo seed.
+- **Chỉ validation chọn**: epoch có AP validation cao nhất (hoà thì epoch sớm hơn), rồi ngưỡng bằng
+  `evaluate.select_threshold` trên điểm validation của epoch đó (recall lớn nhất với precision ≥ 0,9, như IAP và 1b).
+  Điểm là xác suất lớp 1 (softmax = sigmoid(logit₁ − logit₀)). Test được chấm **một lần** bằng checkpoint đã chọn.
+- **Đối tác so sánh trên cùng 78.398 dòng test**: MLP của IAP (`runs/2026-11-08_baseline_v6_local`, chấm lại trên
+  `data_X_test.npy` ở ngưỡng `run_manifest`, TN/FP/FN/TP phải khớp `evaluation_results.csv` của run đó) và MLP
+  E-PhishGen 1b (`test_scores.csv.gz` ở ngưỡng validation 1b). RecordId hoặc nhãn test của run IAP khác export thì
+  điểm DistilBERT vẫn được giữ, nhưng `comparison_to_iap.csv` và `paired_tests.csv` không được ghi, `status:
+  comparison_refused` kèm lý do, exit 2.
+- **Kiểm đầu vào trước khi ghi bất kỳ file nào** (exit 2): hash metadata của export, manifest 1b hoàn tất với
+  LinearSVC đạt, file fields và điểm 1b khớp hash, điểm 1b thẳng hàng RecordId test, mọi artifact IAP khớp
+  `run_manifest`, chữ ký tiền xử lý, trọng số khớp ghim, có CUDA (`--allow-cpu` chỉ cho test). Thứ tự RecordId của
+  fields được kiểm khi tokenize, trước khi train.
+- **Chạy tiếp ở mức bước** qua sidecar có hash: `tokens/<split>.npz` + `.json`, `checkpoints/epoch_<k>.safetensors`
+  + `.json`, `checkpoints/resume_state.safetensors` + `.json` (trạng thái AdamW và GradScaler sau epoch chưa cuối,
+  safetensors + JSON, không pickle; xoá khi mọi epoch xong), `scores/validation_epoch_<k>.npz`, `scores/test.npz`.
+  Sidecar bị sửa thì exit 2. `run_config.json` khoá đường dẫn và hash export, 1b, IAP, ghim trọng số,
+  hyper-parameter, thiết bị (tên GPU), hash code (`distilbert_baseline.py`, `download_distilbert.py`,
+  `block_ablation.py`, `dataset_ablation.py`, `ephishgen_iap.py`, `external_test.py`, `replicate_ephishgen.py`,
+  `evaluate.py`, `train.py`, `preprocess.py`, `pipeline_cache.py`), phiên bản thư viện (torch, CUDA, cuDNN,
+  transformers, tokenizers, safetensors…) và `PYTHONHASHSEED` (script tự chạy lại dưới `PYTHONHASHSEED=0`); khác
+  thì exit 2. File `lock` còn sót (tiến trình trước bị ngắt) phải xoá tay.
+
+| File | Nội dung |
+| --- | --- |
+| `epochs.csv` | Mỗi epoch: loss train, AP/ROC-AUC/loss validation, ngưỡng và precision/recall validation, hash checkpoint |
+| `validation_results.csv`, `evaluation_results.csv`, `evaluation_by_source.csv` | Layout của 1b: quyết định ngưỡng trên validation; số liệu test tổng (kèm số liệu của argmax, cột `@predict`) và theo nguồn |
+| `validation_scores.csv.gz`, `test_scores.csv.gz` | `RecordId`, `Source`, `Class`, `DistilBERT` (xác suất), `DistilBERT_margin` (logit₁ − logit₀) của epoch đã chọn |
+| `comparison_to_iap.csv` | Layout của 1b: precision/recall/F1/FPR của DistilBERT cạnh MLP IAP, tổng (`Source = ALL`) và theo nguồn |
+| `paired_tests.csv` | DistilBERT − MLP IAP và DistilBERT − MLP E-PhishGen cho ROC-AUC, AP, Recall, FPR: khoảng 95% từ 1.000 lần bootstrap cặp theo cụm `_group` của test (seed 0, helper `cluster_weights`/`WeightedArm`/`mcnemar_exact` của `block_ablation.py`) và p McNemar chính xác |
+| `selected_model/` | `model.safetensors` (checkpoint đã chọn) và `config.json` của model 2 lớp |
+| `run_config.json` | Cấu hình đã khoá, thống kê token, các epoch, epoch và ngưỡng đã chọn, trạng thái (`running`, `complete`, `comparison_refused`, `refused`, `failed`), hash output |
+
+Cách đọc `paired_tests.csv`: `Delta` = DistilBERT − đối tác, mỗi arm ở ngưỡng validation của chính nó. Với ROC-AUC, AP
+và Recall, `Delta` dương nghiêng về DistilBERT; với FPR, `Delta` âm mới nghiêng về DistilBERT. `McNemar-p` giống hệt
+nhau trên bốn dòng của cùng một đối tác, coi các dòng là độc lập nên lạc quan hơn khoảng bootstrap theo cụm. Khoảng tin
+cậy chỉ phản ánh dao động do lấy mẫu tập test (model và ngưỡng cố định), chưa hiệu chỉnh so sánh bội.
+
+**Run tham chiếu `runs/2026-12-01_distilbert`** (1/12/2026, RTX 3060 Laptop 6 GB, khoảng 2 giờ 45 phút: tokenize
+9 phút, mỗi epoch train khoảng 72 phút và chấm validation 3,6 phút; `status: complete`). Bị cắt ở 512 token: 26,4%
+email train, 28,2% validation, 27,5% test. Không có surrogate lẻ. Epoch 2 được chọn (AP validation 0,99868 so với
+0,99801 của epoch 1, dù loss validation tăng từ 0,0215 lên 0,0242). Ngưỡng 0,000154 (precision validation 0,9026,
+recall 0,9976). MLP IAP chấm lại trên `data_X_test` cho đúng TN/FP/FN/TP của run IAP (63.854/1.496/30/13.018).
+Thư mục run khoảng 990 MB (git bỏ qua): `checkpoints/` 511 MB (checkpoint của cả hai epoch), `selected_model/`
+256 MB (bản sao checkpoint đã chọn), `tokens/` 215 MB.
+
+| Model (78.398 dòng test, 13.048 dương) | Recall | FPR | Precision | ROC-AUC | AP | FN | FP |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DistilBERT (văn bản) | 0,9985 | 0,0232 | 0,8956 | 0,99974 | 0,99894 | 20 | 1.519 |
+| MLP IAP (Doc2Vec + 134 feature) | 0,9977 | 0,0229 | 0,8969 | 0,99945 | 0,99769 | 30 | 1.496 |
+| MLP E-PhishGen 1b (TF-IDF) | 0,9544 | 0,0224 | 0,8949 | 0,99544 | 0,98281 | 595 | 1.463 |
+
+- **So với MLP IAP:** ở ngưỡng làm việc hai model không phân biệt được: Recall +0,0008 [−0,0004; 0,0019], FPR
+  +0,0004 [−0,0018; 0,0023], McNemar p = 0,80 (1.079 dòng chỉ DistilBERT đúng, 1.092 dòng chỉ IAP đúng). Về xếp hạng,
+  DistilBERT nhỉnh hơn một chút, khoảng tin cậy không chứa 0: ROC-AUC +0,00029 [0,00005; 0,00059], AP +0,0013
+  [0,0005; 0,0021]. Như vậy, trong cùng phân phối, một transformer chỉ đọc văn bản đạt tới mức của IAP. Thí nghiệm
+  này **không** ủng hộ nhận định rằng feature kỹ thuật của IAP thêm giá trị so với văn bản khi đối thủ là một
+  transformer đã fine-tune. IAP train và chấm không cần GPU; thời gian train và suy luận của hai bên chưa được so
+  trên cùng một máy.
+- **So với MLP E-PhishGen:** DistilBERT tốt hơn rõ ràng ở cùng FPR: Recall +0,044 [0,037; 0,052], ROC-AUC +0,0043
+  [0,0036; 0,0051], AP +0,016 [0,013; 0,019], FPR +0,0009 [−0,0006; 0,0024], McNemar p = 2,6e-23.
+- **Theo nguồn** (`comparison_to_iap.csv`): FPR của DistilBERT thấp hơn IAP trên CEAS (0,027 so với 0,051; n 3.359),
+  SpamAssassin, TREC 2005/2006/2007, nhưng cao hơn trên Enron (`enron` 0,024 so với 0,020; `Enron.csv` 0,009 so với
+  0,003) và Ling (`Ling.csv` 0,015 so với 0,004; n 468). FN của DistilBERT nằm ở EPVME (13), malspam (5), Nazario
+  `phishing3.mbox` (1) và Phishing Pot (1).
+- Ở luật argmax (`@predict`, ngưỡng 0,5, không chọn trên validation) DistilBERT cho precision 0,988, recall 0,983,
+  FPR 0,0024. Điểm làm việc khác hẳn; số chính vẫn là ngưỡng chọn trên validation.
+- Đây là kết quả trong cùng phân phối, một seed, GPU không tất định. Nó không nói gì về khả năng chuyển sang nguồn
+  mới. Không đặt các số này chung bảng với số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1103,6 +1204,10 @@ hai file đã train run đó vào `web/backend/frozen_pipeline/`, đóng gói v�
 ```powershell
 .venv/Scripts/python.exe -m unittest discover -s tests -v
 ```
+
+Ngày 1/12/2026, 248 trên 249 test đạt và 1 bị bỏ qua (test QR cần zxing-cpp), khoảng 340 giây với `.venv` ở gốc
+(chạy song song với run DistilBERT). `tests/test_distilbert_baseline.py` (27 test lúc đó, 30 sau bản vá review cùng ngày, khoảng 10 giây) dùng một
+DistilBERT tí hon khởi tạo ngẫu nhiên, chạy CPU, không tải gì.
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
