@@ -173,3 +173,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-baseline.md`
   summary: On resume, distilbert_baseline.run should drop stale refusal/error/traceback/comparison/outputs_sha256 keys from run_config.json before the new invocation writes its state.
   evidence: Edge review E3: update_state merges keys, so a failed-then-resumed run ends with status complete next to an old traceback. Deferred because editing distilbert_baseline.py changes the code hash pinned by runs/2026-12-01_distilbert; do it with the next rerun.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-external-test.md`
+  summary: On resume, distilbert_external.run should drop stale refusal/error/traceback/outputs keys from run_config.json before the new invocation writes its state.
+  evidence: Edge review E5: the state update merges keys, so a refused-then-resumed run ends with status complete next to an old refusal message. Same root cause as the 4a E3 entry above; fix both together.

@@ -1172,6 +1172,109 @@ Thư mục run khoảng 990 MB (git bỏ qua): `checkpoints/` 511 MB (checkpoint
 - Đây là kết quả trong cùng phân phối, một seed, GPU không tất định. Nó không nói gì về khả năng chuyển sang nguồn
   mới. Không đặt các số này chung bảng với số chép từ bài báo.
 
+## DistilBERT đóng băng trên tập ngoài (`distilbert_external.py`)
+
+Pha 4a-ext (spec `_bmad-output/implementation-artifacts/spec-distilbert-external-test.md`): chấm DistilBERT của 4a
+(`runs/2026-12-01_distilbert`, `selected_model/`, ngưỡng validation 0,000154 trong `run_config.json` của run đó) trên
+đúng các dòng giữ lại và đúng các file `.eml` trong `emails.zip` của run 3a (E-PhishLLM) và 3b (PhishFuzzer), đặt
+cạnh MLP của IAP và MLP E-PhishGen lấy từ output của chính hai run đó. Dữ liệu ngoài không bao giờ dùng để chọn ngưỡng,
+epoch hay model; không lọc lại dòng, không đổi lát.
+
+```powershell
+.venv/Scripts/python.exe distilbert_external.py --output runs/<YYYY-MM-DD>_distilbert_external [--workers 4]
+```
+
+- **Văn bản**: `subject + "\n\n" + body` đọc từ từng `.eml` bằng `ephishgen_iap.extract_fields`, đúng field mà
+  E-PhishGen đã đọc ở 3a/3b, rồi `compose`/`encode_texts`/`predict_margins` của `distilbert_baseline.py` (không sửa),
+  cắt phần đầu 512 token. DistilBERT không thấy From/To/Date, nên mỗi biến thể placeholder (3a) hoặc URL (3b) được
+  chấm một lần rồi chép sang hai biến thể header; field phải giống hệt giữa các biến thể header, khác thì exit 2. Field
+  được đọc bằng `.venv` ở gốc (Python 3.11.2), còn 3a/3b chạy bằng `.venv311`; `extract_fields` chỉ đọc Subject và
+  body, và phép kiểm giống hệt giữa header (biến thể sender của 3b có địa chỉ From thật) sẽ lộ ra nếu cách parse địa chỉ
+  ảnh hưởng. Một SHA-256 trên mọi subject/body đã trích của mọi dòng giữ lại và mọi biến thể trục của cả hai tập giống
+  hệt nhau giữa `.venv` (3.11.2) và `.venv311` (3.11.16): `96218862…2cf8`.
+- **Kiểm đầu vào trước khi ghi bất kỳ file nào** (exit 2, nêu tên file): run 4a `status: complete`,
+  `selected_model/model.safetensors` và `config.json`, `tokens/test.npz`, `scores/test.npz`, `test_scores.csv.gz`
+  khớp hash đã ghi, trọng số ghim giống lúc train, `transformers`, `tokenizers` (và `torch` nếu run 4a có ghi) đang
+  cài đúng phiên bản trong `libraries` của run 4a (token dữ liệu ngoài được tạo lại bằng thư viện đang cài); manifest 3a/3b `status: complete`, đúng tập, MLP là model chính của
+  cả hai detector, `emails.zip`, `rows.csv`, `scores.csv.gz`, `results.csv` khớp `outputs_sha256`; thư mục trọng số
+  (`download_distilbert.verify_folder`); có CUDA (`--allow-cpu` chỉ cho test).
+- **Kiểm tái lập trước khi chấm dữ liệu ngoài**: chấm lại 78.398 dòng test v6 từ `tokens/test.npz` của 4a bằng cùng
+  `predict_margins` trên CUDA; phải 0 nhãn đổi ở ngưỡng so với `scores/test.npz` (ghi |Δmargin| lớn nhất). Sai thì
+  ghi `reproduction_mismatch.csv`, không chấm gì, exit 2.
+- **Số liệu**: 3a dùng `external_test.rate_metrics` trên `SLICES` × 4 biến thể; 3b dùng
+  `phishfuzzer_test.slice_metrics` trên `SLICES` × `LANGUAGES` × 4 biến thể, `seed_agreement` so với điểm seed của
+  chính DistilBERT. Kiểm cặp chỉ trên biến thể chính (3a strip+bare, 3b urls+sender): DistilBERT − MLP IAP và
+  DistilBERT − MLP E-PhishGen cho ROC-AUC, Recall, FPR, khoảng 95% từ 1.000 lần bootstrap (seed 0, `paired_tests` của
+  `distilbert_baseline.py` với helper của `block_ablation.py`, cùng các lần bốc cho mọi arm, mỗi arm ở ngưỡng của nó)
+  và p McNemar chính xác. 3a lát `all`, `en`, `non_en`, bốc lại từng email; 3b lát `manual_seed` và `rephrased`
+  (Language `all`), chỉ dòng Phishing và Valid, bốc lại theo cụm seed (`Original_ID`, seed là cụm của chính nó).
+  Trước khi kiểm cặp, FPR/recall/ROC-AUC của mỗi arm tính lại từ điểm phải bằng ô tương ứng của `results.csv`.
+- **Chạy tiếp theo thư mục con của từng tập** qua sidecar có hash (`tokens/<biến thể>.npz` + `.json`,
+  `scores/<biến thể>.npz` + `.json`, `dataset.json` liệt kê hash mọi file của tập; `reproduction_test.npz` + `.json` ở
+  gốc). Tập đã xong thì bỏ qua; file bị sửa thì exit 2. `run_config.json` khoá đường dẫn và hash của run 4a, 3a, 3b,
+  ghim trọng số, tham số suy luận, thiết kế kiểm cặp, thiết bị, hash code (`distilbert_external.py` và mọi module dự án
+  nó import: `distilbert_baseline.py`, `download_distilbert.py`, `external_test.py`, `phishfuzzer_test.py`,
+  `download_ephishllm.py`, `download_phishfuzzer.py`, `ephishgen_iap.py`, `ephishgen_baseline.py`,
+  `replicate_ephishgen.py`, `block_ablation.py`, `dataset_ablation.py`, `evaluate.py`, `train.py`, `preprocess.py`,
+  `pipeline_cache.py`, `load_data.py`), phiên bản thư viện/CUDA và `PYTHONHASHSEED` (tự chạy lại dưới
+  `PYTHONHASHSEED=0`); khác thì exit 2. File `lock` còn sót phải xoá tay.
+
+| File (trong `ephishllm/` và `phishfuzzer/`) | Nội dung |
+| --- | --- |
+| `scores.csv.gz` | Mỗi dòng giữ lại × biến thể, cùng thứ tự và cột khoá với `scores.csv.gz` của 3a/3b, thêm `DistilBERT` (xác suất) và `DistilBERT_margin` |
+| `results.csv`, `results_primary.csv` | Layout của 3a/3b cho DistilBERT (`Detector = Model = DistilBERT`); bản chính là biến thể chính |
+| `comparison.csv` | Mỗi biến thể × lát: mọi cột số liệu của `results.csv` cho DistilBERT, `IAP_MLP` và `EPhishGen_MLP` cạnh nhau (giá trị đối tác chép nguyên từ `results.csv` của 3a/3b, được đọc lại và so từng ô sau khi ghi), cùng `Delta_<đối tác>_<FPR/recall/ROC-AUC>` |
+| `paired_tests.csv` | Kiểm cặp như trên, kèm `n`, `n_legitimate`, `n_phishing`, `Unit`, `Clusters`, số dòng chỉ một bên đúng |
+| `dataset.json` | Thống kê token, sidecar điểm, số ô đối tác đã so, bản chính, hash mọi file của tập |
+
+**Run tham chiếu `runs/2026-12-01_distilbert_external_r2`** (1/12/2026, RTX 3060 Laptop, khoảng 6 phút, trong đó
+kiểm tái lập 228 giây; `status: complete`). Run này thay cho `runs/2026-12-01_distilbert_external` (cùng điểm, nhưng
+code đã đổi sau đó nên hash code của nó không còn khớp; giữ nguyên, không sửa). Kiểm tái lập: 0 nhãn đổi, |Δmargin| lớn
+nhất 0 (giống hệt từng bit trên cùng GPU). Cả 16.616 dòng 3a và 3.001 dòng 3b đều có điểm ở cả 4 biến thể; 1.056 (3a)
+và 4.576 (3b) ô đối tác của `comparison.csv` bằng đúng ô của `results.csv`. Bị cắt ở 512 token: 3 email 3a, 745 (urls)
+và 694 (body_only) dòng 3b.
+
+Biến thể chính, ngưỡng validation; mỗi ô là DistilBERT / MLP IAP / MLP E-PhishGen, trong ngoặc là khoảng Wilson 95%
+của DistilBERT (của đối tác xem `comparison.csv`):
+
+| Lát | n | FPR | Recall | ROC-AUC |
+| --- | --- | --- | --- | --- |
+| 3a `en` | 5.506 hợp lệ, 5.996 phishing | 0,523 [0,509; 0,536] / 0,048 [0,042; 0,054] / 0,347 [0,334; 0,359] | 0,894 [0,886; 0,902] / 0,324 [0,312; 0,336] / 0,840 [0,830; 0,849] | 0,855 / 0,781 / 0,860 |
+| 3a `non_en` | 2.892 hợp lệ, 2.222 phishing | 1,000 [0,999; 1,000] / 0,621 [0,603; 0,639] / 0,887 [0,875; 0,898] | 1,000 [0,998; 1,000] / 0,801 [0,784; 0,817] / 0,912 [0,900; 0,923] | 0,683 / 0,657 / 0,576 |
+| 3a `all` | 8.398 hợp lệ, 8.218 phishing | 0,687 [0,677; 0,697] / 0,245 [0,236; 0,254] / 0,533 [0,522; 0,543] | 0,923 [0,917; 0,929] / 0,453 [0,442; 0,464] / 0,859 [0,852; 0,867] | 0,785 / 0,683 / 0,785 |
+| 3b `manual_seed` | 102 hợp lệ, 101 phishing | 0,980 [0,931; 0,995] / 0,863 [0,783; 0,916] / 0,676 [0,581; 0,759] | 0,990 [0,946; 0,998] / 0,931 [0,864; 0,966] / 0,733 [0,639; 0,809] | 0,556 / 0,716 / 0,531 |
+| 3b `rephrased` | 612 hợp lệ, 606 phishing (203 seed) | 0,990 [0,979; 0,995] / 0,866 [0,837; 0,891] / 0,863 [0,833; 0,888] | 0,987 [0,974; 0,993] / 0,916 [0,891; 0,935] / 0,888 [0,860; 0,911] | 0,527 / 0,727 / 0,534 |
+| 3b `spam` (spam_flag_rate) | 1.016 spam | 0,989 [0,981; 0,994] / 0,595 [0,565; 0,625] / 0,459 [0,428; 0,489] | | |
+
+Khoảng trong ngoặc của kiểm cặp dưới đây là bootstrap 95% của `paired_tests.csv` (Delta = DistilBERT − đối tác).
+
+- **E-PhishLLM (3a): DistilBERT xếp hạng tốt hơn MLP IAP** (ΔROC-AUC `all` +0,103 [0,097; 0,109], `en` +0,075
+  [0,067; 0,082], `non_en` +0,026 [0,008; 0,045]) **và ngang MLP E-PhishGen** (`all` +0,001 [−0,005; 0,007], `en`
+  −0,004 [−0,011; 0,002]; riêng `non_en` tốt hơn, +0,107 [0,086; 0,128]). Chẩn đoán `link_url` (token kiểu link thành
+  URL ở cả hai lớp): ROC-AUC `en` của DistilBERT 0,907, MLP IAP 0,870, MLP E-PhishGen 0,860.
+- **PhishFuzzer (3b): DistilBERT xếp hạng kém hơn MLP IAP** (ΔROC-AUC `manual_seed` −0,160 [−0,241; −0,084],
+  `rephrased` −0,200 [−0,271; −0,134]) **và ngang MLP E-PhishGen** (`manual_seed` +0,025 [−0,057; 0,105], `rephrased`
+  −0,007 [−0,060; 0,049]); ROC-AUC của DistilBERT gần mức ngẫu nhiên. Lợi thế của IAP ở đây đến từ URL và Sender, thứ
+  DistilBERT không đọc: ROC-AUC `manual_seed` của DistilBERT là 0,556 (urls) và 0,473 (body_only), còn MLP IAP ở
+  body_only+bare (chỉ văn bản, như DistilBERT) là 0,399 (3b). Khi cả hai bên chỉ có văn bản, DistilBERT không kém hơn.
+- **Trên cả hai tập, ngưỡng 4a 0,000154 lệch nặng: gắn cờ gần như mọi thứ.** `evaluate.select_threshold` chọn ngưỡng
+  cho recall validation lớn nhất với ràng buộc precision validation ≥ 0,9, nên trên validation v6 ngưỡng xuống tới
+  0,000154. Trên dữ liệu ngoài: 3a `non_en` FPR 1,000, PhishFuzzer FPR 0,98–0,99, spam bị gắn cờ 0,989,
+  `seed_agreement` 0,967 chỉ vì gần như mọi email đều bị gắn cờ (IAP 0,805, E-PhishGen 0,738). Recall cao hơn mọi đối
+  tác chỉ vì FPR cao hơn nhiều: 3a `en` Recall +0,570 [0,558; 0,583] và FPR +0,475 [0,461; 0,489] so với MLP IAP;
+  Recall +0,055 [0,045; 0,065] và FPR +0,176 [0,159; 0,192] so với MLP E-PhishGen. Chẩn đoán tính từ
+  `ephishllm/scores.csv.gz` và `phishfuzzer/scores.csv.gz` của run này (không phải số chính, ngưỡng không chọn trên dữ
+  liệu này): trung vị xác suất của email hợp lệ 3a là 0,00018 (`en`) nhưng 0,9997 (`non_en`); ở luật argmax 0,5, 3a
+  `en` FPR 0,111, recall 0,683, PhishFuzzer `manual_seed` FPR 0,941, recall 0,931.
+- **McNemar** (nhãn ở ngưỡng của mỗi arm): 3a `all` so với IAP p = 0,087 (3.921 dòng chỉ DistilBERT đúng, 3.770 chỉ
+  IAP đúng: lỗi đổi chỗ chứ không bớt), các so sánh 3a khác p ≤ 6,5e-9; 3b `manual_seed` p = 0,26 (IAP) và 0,60
+  (E-PhishGen); 3b `rephrased` p = 0,0068 so với MLP IAP (54 dòng chỉ DistilBERT đúng, 87 chỉ IAP đúng) và 0,16 so với
+  MLP E-PhishGen. McNemar coi các dòng là độc lập, nên lạc quan hơn bootstrap theo cụm `Original_ID` (6 biến thể của
+  một seed không độc lập).
+- Kết luận cho 4a: lợi thế văn bản của DistilBERT chuyển được sang E-PhishLLM (về xếp hạng) nhưng không sang
+  PhishFuzzer, nơi IAP dựa vào URL và Sender; ngưỡng validation của DistilBERT không chuyển được ở cả hai. Một model, một
+  seed, hai tập ngoài nhỏ và đặc thù (email do LLM viết). Không đặt các số này chung bảng với số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1207,7 +1310,10 @@ hai file đã train run đó vào `web/backend/frozen_pipeline/`, đóng gói v�
 
 Ngày 1/12/2026, 248 trên 249 test đạt và 1 bị bỏ qua (test QR cần zxing-cpp), khoảng 340 giây với `.venv` ở gốc
 (chạy song song với run DistilBERT). `tests/test_distilbert_baseline.py` (27 test lúc đó, 30 sau bản vá review cùng ngày, khoảng 10 giây) dùng một
-DistilBERT tí hon khởi tạo ngẫu nhiên, chạy CPU, không tải gì.
+DistilBERT tí hon khởi tạo ngẫu nhiên, chạy CPU, không tải gì. Cũng ngày 1/12/2026, sau khi thêm
+`tests/test_distilbert_external.py` (18 test lúc đó, 22 sau bản vá review cùng ngày, khoảng 18 giây, DistilBERT tí hon trên CPU và hai run 3a/3b tổng hợp),
+269 trên 270 test đạt và 1 bị bỏ qua (QR), khoảng 350 giây với `.venv` ở gốc (chạy song song với run
+`distilbert_external.py`).
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
