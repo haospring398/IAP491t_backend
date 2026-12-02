@@ -36,10 +36,11 @@ PhishingEmailDetection/
 ├── external_test.py         # chấm detector IAP và E-PhishGen đã đóng băng trên E-PhishLLM (dữ liệu ngoài)
 ├── download_distilbert.py    # tải + kiểm trọng số distilbert-base-uncased (commit ghim) về external/distilbert/
 ├── distilbert_baseline.py    # fine-tune DistilBERT trên split v6, so với MLP của IAP và E-PhishGen (pha 4a)
+├── deployment_cost.py        # đo độ trễ, bộ nhớ, dung lượng artifact, thời gian train của IAP, E-PhishGen, DistilBERT
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1275,6 +1276,130 @@ Khoảng trong ngoặc của kiểm cặp dưới đây là bootstrap 95% của 
   PhishFuzzer, nơi IAP dựa vào URL và Sender; ngưỡng validation của DistilBERT không chuyển được ở cả hai. Một model, một
   seed, hai tập ngoài nhỏ và đặc thù (email do LLM viết). Không đặt các số này chung bảng với số chép từ bài báo.
 
+## Chi phí triển khai (`deployment_cost.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-deployment-cost.md`. Đo độ trễ, thông lượng, bộ nhớ, dung lượng
+artifact của IAP MLP, IAP XGBoost (`runs/2026-11-08_baseline_v6_local`, ngưỡng run_manifest), MLP E-PhishGen (1b) và
+DistilBERT (4a, CUDA fp16 autocast và CPU fp32), từ email thô đến điểm, trên cùng một mẫu cố định; thời gian train
+chỉ lấy từ bản ghi có sẵn của các run.
+
+```powershell
+.venv311/Scripts/python.exe deployment_cost.py --output runs/<YYYY-MM-DD>_cost
+```
+
+- **Mẫu**: 1.000 dòng test của `runs/2026-11-08_features_v6` (`numpy.random.default_rng(0)`, không lặp, theo thứ tự
+  export; 169 phishing, 831 hợp lệ, 7,3 MB thô, trung vị 2,0 KB), đọc lại từ file thô bằng
+  `ephishgen_iap.iter_split_raw`; dòng nào không đọc được hoặc khác `_dedup_key` thì chỉ ghi `reread_failures.csv` và
+  exit 2 trước khi đo. `sample.csv` ghi RecordId và SHA-256 của từng email thô; bản thân email thô chỉ nằm trong
+  `_work/` lúc chạy rồi bị xoá.
+- **Mỗi bộ phát hiện một tiến trình con riêng, chạy tuần tự** (PYTHONHASHSEED=0), nên bộ nhớ đỉnh là của riêng nó:
+  IAP và E-PhishGen bằng `.venv311` (`--iap-python`), DistilBERT bằng `.venv` ở gốc (`--torch-python`, có torch).
+  IAP đi đúng đường `pipeline_cache._process` + `baseline_feature_vector`, `IapVectorizer`, classifier (như web demo
+  và kiểm tái lập 3a); E-PhishGen và DistilBERT đọc subject/body như `ephishgen_iap.extract_fields` (bỏ khoá dedup).
+  Transformer + MLP của E-PhishGen được fit lại trên `fields_train` của 1b đúng như `external_test.refit_and_score`
+  trong một tiến trình riêng và chuyển sang tiến trình đo qua pipe (không lưu pickle), nên bộ nhớ đo không gồm bước
+  fit.
+- **Đo**: mỗi email ở batch 1 được bấm giờ (`time.perf_counter`) theo ba bước parse/trích feature, vector hoá (Doc2Vec
+  infer + scaler; TF-IDF; tokenize), chấm điểm, sau 50 email khởi động, 3 lần lặp trên cả mẫu (3.000 lần đo mỗi bước);
+  thêm thông lượng theo lô (IAP/E-PhishGen cả mẫu một lô, DistilBERT lô 64), 3 lần lặp. Bộ nhớ: peak working set qua
+  `GetProcessMemoryInfo` (ctypes, không psutil) và `torch.cuda.max_memory_allocated`, đọc sau pha batch 1 và
+  sau pha lô.
+- **Kiểm điểm tính lại** (`verification.csv`, phép kiểm có chặn sai thì exit 2 và không ghi bảng kết quả): 134 cột
+  feature IAP trong 1e-5 của `data_X_test` và nhãn MLP/XGBoost giống nhãn của chính model trên vector đã lưu (Doc2Vec chỉ
+  ghi lại, như 3a); điểm E-PhishGen trong 1e-6 của `scores/MLP.npz` 1b, nhãn giống hệt; nhãn DistilBERT CUDA giống 4a.
+  Token DistilBERT so với `tokens/test.npz` của 4a, nhãn CPU, đường lô và tính lặp lại chỉ ghi lại.
+- `run_config.json` ghi CPU, số nhân, RAM, GPU/driver/CUDA, nguồn điện và power plan, số luồng và phiên bản thư viện
+  của từng tiến trình, hash đầu vào, hash code, `PYTHONHASHSEED`; chỉ ghi vào `--output` mới hoặc rỗng, không chạy
+  tiếp. Không đo cùng lúc với việc nặng khác.
+
+| File | Nội dung |
+| --- | --- |
+| `latency.csv` | Mỗi bộ phát hiện × thiết bị × bước (parse, vectorize, score, end_to_end): trung vị, p95, trung bình, lớn nhất (ms/email, batch 1, gộp 3 lần lặp), trung vị của từng lần lặp |
+| `latency_per_email.csv.gz` | Thời gian từng bước của từng email ở từng lần lặp batch 1 (RecordId, Source, kích thước thô, bộ phát hiện/model/thiết bị); có trong `outputs_sha256` |
+| `throughput.csv` | Thời gian theo lô (trung vị, min, max của 3 lần), email/giây, ms/email |
+| `memory.csv` | Thời gian nạp (cold start), working set sau nạp, đỉnh working set sau nạp, sau pha batch 1 và cuối (gồm cả pha lô), đỉnh private bytes, bộ nhớ CUDA sau nạp, sau pha batch 1 và cuối; thêm dòng tiến trình fit lại E-PhishGen (không phải suy luận) |
+| `artifacts.csv` | Byte của đúng các file cần khi suy luận, kích thước pickle trong bộ nhớ của E-PhishGen (không lưu), phân rã mảng của Doc2Vec |
+| `training_time.csv` | Thời gian train từ bản ghi có sẵn, mỗi số kèm file nguồn và khoá; thiếu thì `not recorded`, nguồn không ghi hoàn tất (`status: complete`, với block ablation thêm `reproduces_reference: true`) thì `not recorded (source not complete)` |
+| `verification.csv`, `sample.csv`, `logs/` | Phép kiểm (cột `Gated`), mẫu, log stderr của từng tiến trình con |
+
+**Run tham chiếu `runs/2026-12-03_cost_r2`** (3/12/2026, khoảng 25 phút, `status: complete`, không chạy việc nặng nào
+khác; Intel i7-11800H 8 nhân/16 luồng, 15,7 GB RAM, RTX 3060 Laptop 6 GB, driver 621.14, cắm điện, power plan High
+performance). Run này thay cho `runs/2026-12-03_cost` (cùng mẫu và cùng kết quả kiểm, nhưng code trước bản vá review:
+không có `latency_per_email.csv.gz`, không có đỉnh CUDA riêng cho pha batch 1; giữ nguyên, không sửa). Mọi phép kiểm có
+chặn đạt: cột feature IAP sai lệch 0, 0 nhãn đổi cho MLP và XGBoost, E-PhishGen lệch 4,4e-16, 0 nhãn DistilBERT CUDA
+đổi. `runs/2026-12-02_cost` (`status: verification_failed`, giữ nguyên) dừng vì token DistilBERT của một dòng khác 4a,
+khi phép kiểm đó còn có chặn (xem lưu ý html.parser bên dưới).
+
+Trình thông dịch và luồng (`run_config.json`, `workers.<tên>.environment`): IAP và E-PhishGen chạy Python 3.11.16
+(`.venv311`), OpenBLAS và OpenMP 16 luồng, XGBoost `n_jobs=4`; DistilBERT (cả bước parse) chạy Python 3.11.2 (`.venv`),
+torch 8 luồng. Mỗi email, batch 1 (`latency.csv` dòng `end_to_end`, 3.000 lần đo gộp; cột "lần 1" là trung vị của lần
+lặp đầu, khi cache còn ấm sau 50 email khởi động); bộ nhớ và thời gian nạp từ `memory.csv`, dung lượng từ
+`artifacts.csv`:
+
+| Bộ phát hiện | Trung vị ms (lần 1) | p95 ms | Trung bình ms | Nạp (cold start) s | Đỉnh working set pha batch 1, MB | Đỉnh working set cuối (gồm pha lô), MB | File cần khi suy luận MB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| IAP MLP (CPU, 16 luồng BLAS) | 6,8 (7,0) | 49,1 | 20,0 | 3,0 | 823 | 839 | 506,7 |
+| IAP XGBoost (CPU, `n_jobs=4`) | 8,2 (8,4) | 56,7 | 21,9 | 2,0 | 946 | 952 | 507,1 |
+| E-PhishGen MLP (CPU, 16 luồng BLAS) | 4,2 (4,5) | 7,8 | 5,0 | 2,6 | 209 | 223 | 3,1 (pickle trong bộ nhớ, không lưu) |
+| DistilBERT (CUDA, fp16) | 6,4 (6,6) | 12,5 | 7,7 | 12,2 | 1.375 (+ CUDA 368 cấp phát / 380 giữ chỗ) | 1.473 (+ CUDA 1.090 / 1.798) | 256,1 |
+| DistilBERT (CPU fp32, torch 8 luồng) | 75,9 (76,0) | 164,8 | 87,1 | 6,2 | 1.129 | 3.328 | 256,1 |
+
+Thông lượng (`throughput.csv`, trung vị 3 lần, hai chế độ khác nhau): IAP MLP 53 và XGBoost 53 email/giây, E-PhishGen
+1.078 email/giây, mỗi lần là một lô cả 1.000 email; DistilBERT CUDA 352 và CPU 14 email/giây, chấm theo lô 64 (parse và
+tokenize cả danh sách).
+
+- **IAP tốn thời gian ở parse và Doc2Vec, không ở classifier**: trung vị parse/trích feature 2,4 ms, Doc2Vec + scaler
+  3,7 ms, MLP 0,28 ms (XGBoost 0,58 ms). Đuôi dài đi theo kích thước email (`latency_per_email.csv.gz`, trung vị của 3
+  lần lặp mỗi email: Spearman giữa byte thô và thời gian end-to-end 0,93 cho IAP MLP). 23 email quá 100 ms; chỉ 5 trong
+  số đó có tệp đính kèm theo cột `num_attachments` của `features_test.npy` trong export (41/1.000 email có tệp đính kèm,
+  trung vị 19,6 ms so với 6,5 ms). Email chậm nhất (2,7 s, gần hết ở parse) là một email EPVME 28,7 KB không có tệp đính
+  kèm theo cột đó; nguyên nhân chưa được phân tích.
+- **DistilBERT trên GPU ngang IAP ở batch 1** (6,4 so với 6,8 ms trung vị; forward 5,6 ms) và thông lượng cao hơn khoảng
+  6,6 lần (352 email/giây ở lô 64 so với 53 email/giây của IAP MLP ở một lô 1.000). **Trên CPU, DistilBERT chậm khoảng
+  11 lần ở trung vị** (75,9 ms với torch 8 luồng so với 6,8 ms của IAP MLP với BLAS 16 luồng) và working set lên 3,3 GB
+  ở lô 64. E-PhishGen nhẹ nhất ở mọi chỉ số.
+- **Biến động giữa hai lần chạy trên cùng máy**: `runs/2026-12-03_cost` (code trước bản vá, cùng mẫu) cho trung vị cao
+  hơn r2 khoảng 20–50% ở mọi bộ phát hiện (IAP MLP 9,4, XGBoost 11,7, E-PhishGen 5,3, DistilBERT CUDA 9,7, CPU 91,8 ms)
+  nhưng cùng thứ tự; tỉ lệ giữa các bộ phát hiện ổn định hơn số tuyệt đối.
+- **Bộ nhớ IAP chủ yếu là Doc2Vec**: `model_dbow.pkl` 506 MB nạp nguyên (working set sau nạp 740 MB với MLP). Phân rã
+  mảng (`artifacts.csv`): suy luận DBOW của gensim đọc `syn1neg` (195 MB), `cum_table` (2 MB) và `sample_int` (2 MB), cộng
+  lại 199 MB (39% số byte của file); `dv.vectors` (vector của 243.965 email train, 93 MB), `wv.vectors` (195 MB, chỉ DM
+  mới đọc) và `count` (4 MB) không được đọc khi suy luận, cộng lại 292 MB (58%); 15 MB còn lại (từ điển, thiết lập,
+  overhead pickle) không phân loại. 58% chỉ là tỉ lệ số học: chưa dựng, nạp hay chạy thử một model đã bỏ các mảng đó.
+- **Dung lượng không gồm môi trường chạy**: các cột trên chỉ tính file model/tokenizer. Không đo thư viện cần cài: torch
+  và CUDA cho DistilBERT; scikit-learn, gensim, xgboost, magika (gồm model nhận dạng tệp), oletools, tldextract cho IAP;
+  scikit-learn, nltk cho E-PhishGen.
+- **Phép kiểm chỉ ghi lại** (`verification.csv`, `Gated = False`): IAP: Doc2Vec lệch tới 0,068 so với `data_X_test`, điểm
+  lệch tới 0,0063 (MLP) và 0,042 (XGBoost) so với điểm trên vector đã lưu, 0 nhãn đổi; đường lô so với batch 1 lệch
+  6,3e-7 (MLP) và 0 (XGBoost). E-PhishGen: đường lô lệch 4,4e-16. DistilBERT: margin batch 1 lệch tới 0,051 (CUDA) và
+  0,052 (CPU) so với 4a, 0 nhãn đổi ở cả hai; xác suất đường lô so với batch 1 lệch tới 1,1e-3 (CUDA) và 1,8e-6 (CPU), 0
+  nhãn đổi; 1/1.000 dòng token khác 4a (xem lưu ý html.parser). Ở mọi bộ phát hiện, ba lần lặp cho điểm giống hệt nhau.
+- **Thời gian train** (`training_time.csv`, mỗi số từ bản ghi có sẵn, file nguồn ở cột `Source`). Các nguồn chạy trong
+  điều kiện riêng của chúng (máy có thể đang chạy việc khác, tải máy không được ghi lại), nên không phải phép đo chuẩn và
+  không so trực tiếp với nhau được:
+  - IAP: train Doc2Vec của run đóng băng 2.649,7 s (`model_dbow.pkl`, `lifecycle_events`, 1 luồng, 40 epoch); Doc2Vec +
+    vector hoá 3 split khi chạy lại cho block ablation 5.895 s (`runs/2026-11-28_block_ablation/run_config.json`),
+    tìm siêu tham số + fit MLP 186,6 s và XGBoost 108,1 s (`cells/combined/<model>/cell.json`); E3 reference: vector hoá
+    5.702,3 s, tổng cả 9 classifier 17.218,5 s (`runs/2026-11-09_dataset_ablation/reference/experiment.json`). **Trích
+    134 feature từ email thô (export v6) và tuning của chính run đóng băng không có bản ghi** (`not recorded`), nên tổng
+    thời gian train của IAP chưa đầy đủ.
+  - E-PhishGen MLP: đọc lại subject/body 397,9 / 271,6 / 274,9 s (train/validation/test, `fields_<split>.json` của 1b),
+    transformer 113,5 s, fit MLP 257,7 s (`scores/MLP.json`); lần fit lại trong run này: build_features 81,6 s,
+    transformer 86,2 s, fit MLP 265,1 s (đỉnh working set 4,8 GB).
+  - DistilBERT (RTX 3060 Laptop): tokenize 332,5 / 104,8 / 100,8 s, fine-tune epoch 1 4.311,5 s và epoch 2 4.352,2 s,
+    chấm validation 216 s mỗi epoch, lần chạy cuối của run 9.875,5 s (`runs/2026-12-01_distilbert/run_config.json`,
+    `seconds_this_invocation`).
+- **Lưu ý triển khai: văn bản của DistilBERT phụ thuộc bản vá Python.** Tiến trình DistilBERT parse email bằng `.venv`
+  ở gốc (Python 3.11.2), mà `html.parser` của bản này bóc một số HTML (ví dụ `<noframes>`) khác 3.11.16 (`.venv311`),
+  bản đã tạo field 1b mà token 4a dựng từ đó. Đọc lại cả 78.398 dòng test v6 từ email thô: `.venv311` cho đúng mọi
+  subject/body của 1b, còn `.venv` khác ở 101 dòng, trong đó 85 dòng (0,11%: spamassassin 32, phishing_pot 28, EPVME
+  15, enron 7, phishing3.mbox 2, trec07p 1) cho token khác 4a. Trong mẫu có 1 dòng như vậy (RecordId `017d191f…448a`,
+  body 3.414 thay vì 8.513 ký tự), nhãn của nó vẫn giống 4a. Vì vậy (quyết định 3/12/2026) phép so token chỉ được ghi
+  lại; khi triển khai DistilBERT cần parse bằng đúng bản Python đã tạo dữ liệu train. Pha 4a-ext không bị ảnh hưởng:
+  email 3a/3b là text/plain, và một SHA-256 trên field của mọi dòng giữ lại giống hệt giữa `.venv` và `.venv311`.
+- Một máy, một mẫu 1.000 email; số liệu thời gian phụ thuộc phần cứng và tải máy. Không so với số chi phí chép từ bài
+  báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1314,6 +1439,12 @@ DistilBERT tí hon khởi tạo ngẫu nhiên, chạy CPU, không tải gì. Cũ
 `tests/test_distilbert_external.py` (18 test lúc đó, 22 sau bản vá review cùng ngày, khoảng 18 giây, DistilBERT tí hon trên CPU và hai run 3a/3b tổng hợp),
 269 trên 270 test đạt và 1 bị bỏ qua (QR), khoảng 350 giây với `.venv` ở gốc (chạy song song với run
 `distilbert_external.py`).
+Ngày 3/12/2026, sau khi thêm `tests/test_deployment_cost.py` (27 test lúc đó, khoảng 7 giây, bộ phát hiện giả chạy trong
+tiến trình con, không cần dữ liệu thật hay GPU), 301 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 445 giây với `.venv` ở gốc (chạy
+song song với một lần đọc lại tập test để chẩn đoán); sau bản vá phép kiểm token cùng ngày, `tests.test_deployment_cost`
+chạy lại 27/27 đạt; sau bản vá review cùng ngày (test đọc lại thất bại, nối `run()` với phép kiểm, từ chối
+đầu vào, phân rã Doc2Vec, `message_fields` với HTML và charset khác UTF-8) `tests.test_deployment_cost` có 37 test,
+đạt hết, khoảng 3 giây.
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
