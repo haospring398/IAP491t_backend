@@ -180,3 +180,9 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-group-importance.md`
   summary: The README project tree omits block_ablation.py, phishfuzzer_test.py, download_phishfuzzer.py, distilbert_external.py and their tests from earlier phases.
   evidence: The tree lists group_importance.py and deployment_cost.py but not these files, which exist at the root and in tests/; the omission predates the group-importance change.
+- source_spec: `_bmad-output/implementation-artifacts/spec-augmented-training.md`
+  summary: The augment_training.py compare frozen arm on transformed test copies is re-vectorised under PYTHONHASHSEED=0, so its deltas mix the transform with Doc2Vec re-inference drift (up to 0.33–0.41 on unchanged rows), and the AGENTS.md entry does not state the drift.
+  evidence: runs/2026-12-03_augment_compare run_config.json vectorization_checks (frozen unchanged_doc2vec_max_abs_diff 0.329 / 0.412 / 0.200, augmented 0); earlier re-inference gave 0 label flips (3a 200/200, deployment cost 1,000 rows), so the effect is probably small. An identity-control arm (frozen run re-vectorised on the untransformed test) would measure it.
+- source_spec: `_bmad-output/implementation-artifacts/spec-augmented-training.md`
+  summary: The AGENTS.md augment_training entry reports the new run's transformed-test FPR (0.043–0.048 vs 0.022 on v6 test) without the frozen side, whose direction differs by transform (strip_headers 0.110 → 0.043, both 0.029 → 0.048).
+  evidence: runs/2026-12-03_augment_compare/transformed_test.csv FPR rows; README.md already shows both sides.

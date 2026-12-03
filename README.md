@@ -38,10 +38,11 @@ PhishingEmailDetection/
 ├── distilbert_baseline.py    # fine-tune DistilBERT trên split v6, so với MLP của IAP và E-PhishGen (pha 4a)
 ├── deployment_cost.py        # đo độ trễ, bộ nhớ, dung lượng artifact, thời gian train của IAP, E-PhishGen, DistilBERT
 ├── group_importance.py       # độ quan trọng hoán vị theo nhóm feature của IAP trên test v6, tương phản biến thể 3a/3b
+├── augment_training.py       # train IAP trên email bỏ header/bỏ link (export mới) và so với run đóng băng
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py, test_augment_training.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1534,6 +1535,138 @@ Tương phản biến thể (biến thể − biến thể chính; dấu * nghĩ
   nhóm khi train lại). Phần (b) mang theo các lưu ý của run 3a/3b (email không có header hoặc là email tổng hợp, sự
   phụ thuộc vào hash seed của IAP, E-PhishGen được fit lại). Không đặt các số này cạnh số chép từ bài báo.
 
+## Train IAP trên email bỏ header/bỏ link (`augment_training.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-augmented-training.md`. Câu hỏi: IAP sụp trên email không có header
+hoặc link (3a strip+bare en recall 0,324; 3b body_only+bare manual_seed ROC-AUC 0,399) và `group_importance.py` cho
+thấy nó dựa vào cột header và URL; train trên email như vậy có bỏ được điểm yếu này mà không mất hiệu năng trong phân
+phối không?
+
+```powershell
+# 1. Export mới (.venv311): train đã biến đổi, validation/test chép nguyên byte từ v6, cộng các bản test biến đổi.
+.venv311/Scripts/python.exe augment_training.py build-export --output runs/<YYYY-MM-DD>_augment_export [--workers 6]
+# 2. Train và đánh giá bằng code không sửa (root .venv, PYTHONHASHSEED=0).
+$env:PYTHONHASHSEED = '0'; .venv/Scripts/python.exe train.py --from-features runs/<...>_augment_export --output runs/<...>_augment_train
+.venv/Scripts/python.exe evaluate.py --run runs/<...>_augment_train
+# 3. Chấm 3a/3b một lần bằng run mới (--export mặc định vẫn là v6).
+.venv311/Scripts/python.exe external_test.py --iap-run runs/<...>_augment_train --output runs/<...>_external_test_augment/ephishllm
+.venv311/Scripts/python.exe phishfuzzer_test.py --iap-run runs/<...>_augment_train --output runs/<...>_external_test_augment/phishfuzzer
+# 4. So sánh (.venv311).
+.venv311/Scripts/python.exe augment_training.py compare --augment-run runs/<...>_augment_train `
+    --external-augment runs/<...>_external_test_augment --output runs/<YYYY-MM-DD>_augment_compare
+```
+
+- **Phép biến đổi** (trên byte email thô, `email` compat32, ghi lại bằng `BytesGenerator`; email không bị phép nào đổi
+  giữ nguyên byte gốc):
+  - `strip_headers`: chỉ giữ Subject, MIME-Version, Content-Type, Content-Transfer-Encoding ở cấp cao nhất (như biến
+    thể `bare` của 3a/3b); bỏ From/Sender, To, Date, Received, Reply-To, Return-Path, Message-ID, header xác thực, X-
+    và dòng envelope mbox.
+  - `strip_links`: xoá mọi match của `preprocess.URL_REGEX` trong văn bản đã giải mã của mọi phần text/plain và
+    text/html không phải đính kèm (kể cả giá trị href/src), rồi mã hoá lại bằng charset và Content-Transfer-Encoding
+    của chính phần đó. Nó chỉ xoá các match của `URL_REGEX` (`http(s)://...`, `www....`) trong phần văn bản, nên còn
+    lại các thuộc tính href rỗng, các dạng URI khác và URL trong Subject hay header khác (header chỉ mất khi dùng
+    `both`).
+  - `both`: cả hai. Đính kèm và các phần MIME khác giữ nguyên. Dòng biến đổi lỗi giữ feature gốc và được ghi lỗi.
+- **Decision Q1 (thay thế, không thêm dòng).** Mỗi dòng train được biến đổi với xác suất 0,5
+  (none/strip_headers/strip_links/both = 0,5/1/6/1/6/1/6), rút từng dòng bằng `np.random.default_rng(0)`; train vẫn
+  243.965 dòng, cùng RecordId và nhãn.
+- **Decision Q2.** Validation và test chép nguyên byte từ v6; chọn model và ngưỡng vẫn trên validation gốc
+  (`train.py` không sửa).
+- **build-export** đọc lại train và test bằng `ephishgen_iap.iter_split_raw`; khoá dedup tính như stage identity của
+  `pipeline_cache` phải bằng `_dedup_key` đã export, sai thì exit 2 với `reread_failures.csv`. Kiểm môi trường:
+  1.000 dòng train (`default_rng(0)`) trích lại từ byte gốc bằng `pipeline_cache._process` phải cho đúng text và 134
+  feature của export (atol 1e-5), sai thì exit 2, không ghi gì, và báo dùng `.venv311`. Ghi `features_manifest.json`
+  mới (cùng `preprocessing` và `feature_names`, hash file mới), `augmentation.csv` (RecordId, transform, changed,
+  error) và `test_transformed/<biến đổi>/features.npy, text.jsonl.gz, rows.csv` cho mọi dòng test.
+- **compare** (PYTHONHASHSEED=0 tự chạy lại): run mới − run đóng băng `runs/2026-11-08_baseline_v6_local`, MLP là
+  chính, cộng model chọn trên validation của mỗi run, mỗi model ở ngưỡng run_manifest của nó: (1) test v6
+  (ΔROC-AUC, ΔAP, Δrecall, ΔFPR; 1.000 lần bootstrap cụm `_group`, seed 0; McNemar chính xác); (2) như vậy trên từng
+  bản test biến đổi (cả hai run vector hoá bằng `et.IapVectorizer` của chính nó); (3) mọi biến thể × lát của 3a (đơn
+  vị dòng) và 3b (cụm `Original_ID`, chỉ Phishing và Valid): ΔROC-AUC, Δrecall, ΔFPR. Trước khi ghi, script kiểm
+  (exit 2, không ghi gì): hash artifact và chữ ký tiền xử lý của hai run, cùng dòng/nhãn/cụm test, TN/FP/FN/TP bằng
+  `evaluation_results.csv`, export của build-export đúng là export run mới được train từ (`settings.features_from`),
+  hoàn tất và khớp hash, hai run 3a/3b cùng dữ liệu, giữ cùng dòng,
+  chấm đúng run IAP của mình (`iap_run_sha256`), ngưỡng bằng run_manifest, và mỗi arm bằng ô `results.csv`.
+- Mọi bước chỉ ghi vào thư mục mới hoặc rỗng (không chạy tiếp); `run_config.json` khoá hash đầu vào, hash code, thư
+  viện, PYTHONHASHSEED và quy tắc biến đổi.
+
+| File (compare) | Nội dung |
+| --- | --- |
+| `in_distribution.csv` | Test v6: Comparison (MLP / selected) × chỉ số: New-value, Frozen-value, Delta, CI, McNemar |
+| `transformed_test.csv` | Như trên cho từng bản test biến đổi, kèm số dòng đã đổi và số lỗi biến đổi |
+| `external_contrasts.csv` | 3a/3b: tập × biến thể × lát × Comparison × chỉ số (ROC-AUC, Recall, FPR) |
+| `run_config.json` | Cấu hình đã khoá, hash output, độ lệch vector của dòng không đổi (chỉ ghi lại), lưu ý |
+
+**Run tham chiếu (3/12/2026).** Cấu hình cố định trong spec; 3a/3b được chấm **đúng một lần**, sau khi train, và không
+có gì được train lại, chọn lại hay chấm lại sau khi xem kết quả 3a/3b.
+
+- `runs/2026-12-03_augment_export_r2` (build-export, khoảng 30 phút với 6 worker, `status: complete`): kiểm môi
+  trường 1.000/1.000 dòng khớp export (sai lệch lớn nhất 0), 0 dòng đọc lại lỗi. Train: 122.149 dòng `none`; 40.451
+  `strip_headers` (38.287 đã đổi), 40.958 `strip_links` (13.610 đã đổi, phần còn lại không có URL), 40.407 `both`
+  (38.537 đã đổi); 6 dòng lỗi biến đổi (UnicodeEncodeError khi ghi lại header 8-bit) giữ feature gốc. Bản test biến
+  đổi: `strip_headers` đổi 74.237/78.398 dòng, `strip_links` 27.601, `both` 74.768 (12 dòng lỗi tổng cộng).
+  Theo lớp và nguồn (`augmentation.csv` ghép với `train_metadata.csv` theo thứ tự dòng): `strip_links` đổi 70,9% số dòng
+  phishing được gán nhưng chỉ 25,2% số dòng hợp lệ; 2.162 dòng `strip_headers` không đổi là các nguồn không có header
+  (Enron.csv 1.608, EPVME 276, Ling.csv 254).
+  Thư mục `runs/2026-12-03_augment_export` là lần chạy đầu bị từ chối (chỉ có `reread_failures.csv`, 1.154 dòng
+  "dedup key mismatch", chủ yếu email chỉ-header của EPVME): code khi đó gọi `compute_dedup_key` trên byte thô, cho
+  khoá khác stage identity ở email không có body; đã sửa (khoá tính trên message đã parse, có test hồi quy). Không
+  sửa thư mục đó.
+- `runs/2026-12-03_augment_train` (`train.py --from-features`, PYTHONHASHSEED=0, khoảng 5 giờ 40 phút, có lúc chạy
+  song song với bộ test gốc) chọn MLP trên validation, ngưỡng 0,019353; `evaluate.py` đã chạy trên run này.
+- `runs/2026-12-03_external_test_augment/ephishllm` (khoảng 36 phút) và `.../phishfuzzer` (khoảng 34 phút), cả hai
+  `status: complete`: kiểm tái lập IAP 200/200, sai lệch Doc2Vec 0 (train và chấm cùng PYTHONHASHSEED=0), 0 nhãn đổi ở
+  cả 9 classifier, 9/9 ma trận nhầm lẫn; giữ đúng các dòng như run 3a/3b đóng băng (16.616 và 3.001).
+- `runs/2026-12-03_augment_compare_r2` (khoảng 26 phút, `status: complete`): mọi phép kiểm đạt; nó thay thế `runs/2026-12-03_augment_compare`, có ba file kết quả giống hệt byte nhưng hash code từ trước bản vá review (không sửa thư mục đó). `run_config.json` của `runs/2026-12-03_augment_export_r2` cũng ghi hash code trước bản vá; bản vá không đổi phép biến đổi hay build-export. cả hai run đều chọn
+  MLP nên chỉ có so sánh MLP − MLP. Dòng test không đổi của run mới tái tạo `data_X_test` đúng 0 sai lệch; run đóng băng
+  lệch Doc2Vec tới 0,41 (hash seed của nó không được ghi lại, như ở 3a).
+
+MLP mới − MLP đóng băng (khoảng 95% bootstrap theo cụm; dấu * nghĩa là khoảng không chứa 0). Mỗi khoảng tính riêng
+cho từng ô, không hiệu chỉnh so sánh bội. Hai run khác nhau ở hai điểm: các dòng train (khoảng một nửa được thay bằng
+bản biến đổi) và môi trường train (run mới train dưới PYTHONHASHSEED=0; hash seed của run đóng băng không được ghi
+lại, mà việc train và suy luận Doc2Vec của gensim phụ thuộc vào nó).
+
+| Đánh giá | ΔROC-AUC | ΔRecall | ΔFPR |
+| --- | --- | --- | --- |
+| Test v6 (giá trị mới / cũ: recall 0,9968 / 0,9977, FPR 0,0220 / 0,0229) | −0,00024 [−0,00036; −0,00012]* | −0,0009 [−0,0020; 0,0001] | −0,0009 [−0,0027; 0,0008] |
+| Test biến đổi `strip_headers` | +0,0044 [0,0037; 0,0052]* | +0,0064 [0,0041; 0,0088]* | −0,068 [−0,072; −0,064]* (0,043 / 0,110) |
+| Test biến đổi `strip_links` | +0,0015 [0,0012; 0,0019]* | +0,0146 [0,0114; 0,0181]* | −0,0019 [−0,0038; −0,0002]* |
+| Test biến đổi `both` | +0,012 [0,011; 0,014]* | +0,114 [0,099; 0,131]* (0,992 / 0,879) | +0,020 [0,017; 0,022]* (0,048 / 0,029) |
+| 3a `strip+bare` (chính), all | +0,108 [0,103; 0,112]* (0,790 / 0,683) | +0,397 [0,386; 0,408]* | +0,225 [0,216; 0,235]* |
+| 3a `strip+bare`, en | +0,097 [0,091; 0,103]* (0,878 / 0,781) | +0,472 [0,460; 0,485]* (0,797 / 0,324) | +0,155 [0,144; 0,166]* (0,203 / 0,048) |
+| 3a `strip+bare`, non_en | +0,053 [0,039; 0,066]* | +0,192 [0,177; 0,209]* | +0,358 [0,340; 0,376]* (0,979 / 0,621) |
+| 3b `urls+sender` (chính), manual_seed | −0,017 [−0,066; 0,026] (0,699 / 0,716) | +0,050 [0,000; 0,100] | +0,029 [−0,040; 0,100] (0,892 / 0,863) |
+| 3b `urls+sender`, rephrased | −0,035 [−0,064; −0,004]* | +0,043 [0,017; 0,074]* | +0,075 [0,043; 0,109]* (0,941 / 0,866) |
+| 3b `body_only+bare` (chẩn đoán), manual_seed | +0,098 [0,017; 0,178]* (0,497 / 0,399) | +0,406 [0,314; 0,505]* | +0,284 [0,179; 0,387]* (0,902 / 0,618) |
+
+- **Trong phân phối:** recall và FPR trên test v6 không đổi có ý nghĩa (khoảng chứa 0; McNemar p 0,24, FN 42 so với
+  30, FP 1.437 so với 1.496). ΔROC-AUC −0,00024 và ΔAP −0,0012 [−0,0020; −0,0005] có khoảng không chứa 0, nhưng
+  các khoảng này chỉ phản ánh dao động do mẫu test, không phải do seed train. MLP test của E3 qua ba seed 42/43/44
+  (`runs/2026-11-09_dataset_ablation/reference`, `reference_seed43`, `reference_seed44`, `test_overall.csv`) trải
+  ROC-AUC 0,99912–0,99937 (rộng 0,00025) và AP 0,99645–0,99743 (rộng 0,00098). ΔROC-AUC nằm trong biên độ đó; ΔAP
+  xấp xỉ biên độ đó, và cả ROC-AUC 0,99922 lẫn AP 0,99649 của run mới nằm trong khoảng của ba seed. Vì vậy không thể
+  quy mức giảm thứ hạng này cho việc tăng cường dữ liệu.
+- **Trên bản test biến đổi** (bằng chứng trong phân phối, không phải tập ngoài): run mới giữ gần nguyên ROC-AUC
+  (0,9984 / 0,9990 / 0,9979 so với 0,9992 trên test gốc), còn run đóng băng giảm còn 0,9939 / 0,9975 / 0,9859; với
+  `both`, recall của run đóng băng chỉ còn 0,879. Các Δ tính trên cả 78.398 dòng, kể cả dòng không bị phép biến đổi
+  đổi (`strip_links` chỉ đổi 27.601 dòng, `strip_headers` 74.237, `both` 74.768), nên chúng đánh giá thấp tác động
+  trên các email thực sự bị đổi. FPR của run mới trên `strip_headers` và `both` vẫn gấp đôi test gốc
+  (0,043–0,048 so với 0,022): ngưỡng chọn trên validation gốc chưa hiệu chỉnh cho email không header.
+- **3a (E-PhishLLM):** run mới xếp hạng tốt hơn rõ trên mọi biến thể all/en (en `strip+bare` ROC-AUC 0,878 so với
+  0,781; `link_url+bare` 0,907 so với 0,870) và recall tăng mạnh, nhưng ở ngưỡng validation nó gắn cờ nhiều email hợp
+  lệ hơn (en FPR 0,203 so với 0,048; non_en 0,979 so với 0,621). Trên non_en, các biến thể có envelope hoặc link_url
+  lại có ROC-AUC thấp hơn run đóng băng (`link_url+envelope` −0,058*).
+- **3b (PhishFuzzer):** ở biến thể chính `urls+sender`, run mới không tốt hơn: manual_seed ΔROC-AUC −0,017 (khoảng
+  chứa 0), rephrased −0,035*, FPR đã rất cao lại tăng (0,941 trên rephrased). Chỉ ở biến thể chẩn đoán
+  `body_only+bare` (thiếu cả URL lẫn Sender) ROC-AUC manual_seed tăng từ 0,399 lên 0,497, tức vẫn ở mức đoán ngẫu
+  nhiên; recall tăng nhờ gần như gắn cờ mọi email (FPR 0,902). 18 trên 56 ô ROC-AUC của 3b có khoảng không chứa 0.
+- **Kết luận:** train trên email bỏ header/bỏ link làm IAP bền hơn với chính các phép bỏ đó (test biến đổi, và xếp
+  hạng trên 3a), không đổi recall/FPR test v6 một cách có ý nghĩa; mức giảm thứ hạng trong phân phối nằm trong dao
+  động theo seed. Nó không sửa được điểm yếu trên PhishFuzzer, và ngưỡng chọn trên validation gốc dẫn tới FPR rất cao
+  trên cả hai tập ngoài. Muốn hiệu chỉnh ngưỡng cho email không header thì cần bản validation đã biến đổi, thứ mà
+  Decision Q2 không dựng; đó là việc tiếp theo, và không bao giờ được dùng 3a/3b hay test để chọn ngưỡng. Một seed
+  train, một run; số 3a/3b mang theo các lưu ý của run 3a/3b. Không đặt các số này cạnh số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1582,6 +1715,10 @@ chạy lại 27/27 đạt; sau bản vá review cùng ngày (test đọc lại t
 Cũng ngày 3/12/2026, sau khi thêm `tests/test_group_importance.py` (13 test lúc đó, 16 sau bản vá review cùng ngày, khoảng 6 giây, run IAP tổng hợp với MLP
 và XGBoost nhỏ cùng hai run 3a/3b tổng hợp), 324 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 340 giây với `.venv`
 ở gốc (chạy song song với run `runs/2026-12-03_group_importance`). Sau bản vá review, 327 test chạy, đạt hết trừ 1 bị bỏ qua (QR).
+Cũng ngày 3/12/2026, sau khi thêm `tests/test_augment_training.py` (23 test lúc đó, kể cả test hồi quy khoá dedup; 34 sau bản vá review cùng ngày, khoảng 20 giây, chạy được với cả `.venv311` và `.venv`: ba phép biến đổi trên email multipart/HTML dựng tay,
+build-export trên corpus tổng hợp với mọi dòng từ chối, compare trên hai run IAP tổng hợp và các run 3a/3b tổng hợp),
+350 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 390 giây với `.venv` ở gốc (chạy song song với `train.py` của
+`runs/2026-12-03_augment_train`).
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
