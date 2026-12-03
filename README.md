@@ -37,10 +37,11 @@ PhishingEmailDetection/
 ├── download_distilbert.py    # tải + kiểm trọng số distilbert-base-uncased (commit ghim) về external/distilbert/
 ├── distilbert_baseline.py    # fine-tune DistilBERT trên split v6, so với MLP của IAP và E-PhishGen (pha 4a)
 ├── deployment_cost.py        # đo độ trễ, bộ nhớ, dung lượng artifact, thời gian train của IAP, E-PhishGen, DistilBERT
+├── group_importance.py       # độ quan trọng hoán vị theo nhóm feature của IAP trên test v6, tương phản biến thể 3a/3b
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1400,6 +1401,139 @@ tokenize cả danh sách).
 - Một máy, một mẫu 1.000 email; số liệu thời gian phụ thuộc phần cứng và tải máy. Không so với số chi phí chép từ bài
   báo.
 
+## Độ quan trọng hoán vị theo nhóm feature và tương phản biến thể (`group_importance.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-group-importance.md`. Không train hay fit lại model nào; chạy bằng
+`.venv` ở gốc, khoảng 4 phút.
+
+```powershell
+.venv/Scripts/python.exe group_importance.py --output runs/<YYYY-MM-DD>_group_importance [--seeds 5] [--resamples 1000]
+```
+
+- **(a) Hoán vị nhóm trên test v6.** Dùng MLP (chọn trên validation) và XGBoost của `runs/2026-11-08_baseline_v6_local`
+  ở ngưỡng trong run_manifest. Có 7 nhóm cột của `data_X_test.npy`: `doc2vec` (0–99), `content` (13 cột), `url` (24),
+  `header` (26), `html` (41), `attachment` (30) và `engineered_all` (100–233). Cách gán tên cột vào nhóm nằm trong
+  `group_importance.FEATURE_GROUPS`; các nhóm thêm của `preprocess.BASELINE_EXTRA_FEATURES` vào nguyên khối
+  (`_message_security`, kể cả các cột `mime_*`, vào header). `groups.csv` liệt kê từng cột. Cột nào chưa gán, bị gán
+  hai lần, hoặc kích thước nhóm khác spec thì script từ chối.
+  - Với mỗi nhóm và mỗi seed 0–4, các cột của nhóm được xáo cùng nhau bằng một hoán vị dòng
+    (`np.random.default_rng(seed).permutation`; mọi nhóm và mọi classifier dùng chung hoán vị này).
+    Δ = điểm khi hoán vị − điểm gốc, lấy trung bình qua 5 seed, tính cho ROC-AUC, AP, recall và FPR.
+  - Khoảng 95% lấy từ 1.000 lần bootstrap cụm theo `_group` (seed 0). Arm gốc và mọi arm hoán vị dùng cùng trọng số;
+    mỗi lần bốc lấy trung bình qua cùng 5 seed.
+  - Theo nguồn (`permutation_by_source.csv`, mức `dataset_group` của `dataset_ablation.py` và mức `Source` gốc):
+    Δrecall cho nguồn phishing, ΔFPR cho nguồn hợp lệ, dùng cùng trọng số bốc lại nhưng chỉ trên các dòng của nguồn.
+    Bảng ghi cả khoảng dao động theo seed (`Delta-seed-min/max/sd`).
+- **(b) Tương phản biến thể 3a/3b.** Với MLP của IAP và MLP E-PhishGen, lấy mỗi biến thể không chính trừ biến thể
+  chính (3a `strip+bare`, 3b `urls+sender`), tính ΔROC-AUC, Δrecall và ΔFPR ở ngưỡng manifest. Điểm lấy từ
+  `scores.csv.gz` đã lưu, không chấm lại.
+  - Khoảng 95% lấy từ 1.000 lần bốc (seed 0); mọi detector và biến thể của một lát dùng cùng các lần bốc.
+  - 3a có các lát all/en/non_en và bốc theo dòng. 3b có các lát manual_seed/rephrased, chỉ gồm dòng Phishing và Valid,
+    và bốc theo cụm `Original_ID`.
+- **Kiểm trước khi ghi** (exit 2, không ghi gì):
+  - `et.check_iap_static`: hash artifact, chữ ký tiền xử lý, `feature_names` = `BASELINE_FEATURE_NAMES`.
+  - Bản đồ nhóm hợp lệ, như mô tả ở trên.
+  - TN/FP/FN/TP chưa hoán vị của MLP và XGBoost bằng `evaluation_results.csv`.
+  - Manifest 3a/3b có status complete, MLP là model chính, `scores.csv.gz` và `results.csv` khớp `outputs_sha256`.
+  - Chỉ số của mỗi arm biến thể bằng ô tương ứng trong `results.csv` (`distilbert_external.check_cell`).
+
+  Script chỉ ghi vào thư mục `--output` mới hoặc rỗng và không chạy tiếp. `run_config.json` khoá hash đầu vào, hash
+  code, thư viện, nhóm và thiết lập bootstrap.
+
+| File | Nội dung |
+| --- | --- |
+| `groups.csv` | Mỗi cột: chỉ số, tên feature, nhóm (`Union` = engineered_all cho cột 100–233) |
+| `permutation_overall.csv` | Classifier × nhóm × chỉ số: Original, Permuted, Delta, CI, `CI_excludes_0`, dao động theo seed, `Constant_on_test`/`Note` (nhóm hằng trên test: Δ đúng bằng 0) |
+| `permutation_by_source.csv` | Như trên theo nguồn (Level `dataset_group` hoặc `source`), Metric Recall hoặc FPR, `n`, số cụm, `Valid-resamples` |
+| `variant_contrasts.csv` | Tập × detector × biến thể × lát × chỉ số: giá trị biến thể chính và biến thể, Delta, CI, `CI_excludes_0`, `Scores_identical` |
+| `run_config.json` | Cấu hình đã khoá, trạng thái, hash output, lưu ý |
+
+Cách đọc: hoán vị đo mức **một model cố định** dựa vào thông tin chung của một nhóm trên test. Nó **không** cho biết
+nhóm đáng giá bao nhiêu nếu train lại không có nhóm đó (drop-group), và cũng không phải quan hệ nhân quả. Hoán vị
+diễn ra trên ma trận đã scale nên mỗi cột giữ phân phối biên của nó. Các nhóm tương quan (ví dụ url và html, hay
+doc2vec và content) có thể che nhau: hoán vị một nhóm vẫn để lại bản sao thông tin trong nhóm kia. Hoán vị lấy dòng
+cho giá trị từ toàn bộ tập test (65.350 dòng hợp lệ so với 13.048 dòng phishing), nên một dòng phishing phần lớn nhận
+giá trị nhóm của một email hợp lệ, còn một dòng hợp lệ phần lớn nhận giá trị của một email hợp lệ khác; sự bất đối
+xứng này ảnh hưởng tới Δrecall so với ΔFPR. Ngưỡng không được chọn lại sau khi hoán vị. Không hiệu chỉnh so sánh bội.
+
+**Run tham chiếu `runs/2026-12-03_group_importance_r2`** (3/12/2026, 249 giây, `status: complete`). Run này thay cho `runs/2026-12-03_group_importance`: hai run cho số giống hệt nhau, nhưng run đầu chạy bằng code trước bản vá review nên hash code không còn khớp, và `permutation_by_source.csv` của nó thiếu cột `Seeds`/`Bootstrap-seed`. Không sửa run cũ. Mọi phép kiểm đều
+đạt: MLP cho TN/FP/FN/TP 63.854/1.496/30/13.018, XGBoost 63.991/1.359/100/12.948, và mọi arm biến thể 3a/3b bằng ô
+`results.csv`. Không nhóm nào hằng trên test.
+
+ΔROC-AUC và Δrecall ở ngưỡng manifest (khoảng 95% bootstrap theo cụm):
+
+| Nhóm (số cột) | MLP ΔROC-AUC | MLP Δrecall | XGBoost ΔROC-AUC | XGBoost Δrecall |
+| --- | --- | --- | --- | --- |
+| doc2vec (100) | −0,088 [−0,095; −0,080] | −0,141 [−0,154; −0,127] | −0,028 [−0,031; −0,025] | −0,078 [−0,086; −0,070] |
+| content (13) | −0,0007 [−0,0009; −0,0005] | −0,002 [−0,003; −0,001] | −0,0015 [−0,0018; −0,0012] | −0,009 [−0,011; −0,007] |
+| url (24) | −0,009 [−0,010; −0,008] | −0,010 [−0,012; −0,008] | −0,016 [−0,018; −0,014] | −0,035 [−0,040; −0,031] |
+| header (26) | −0,017 [−0,018; −0,016] | −0,011 [−0,013; −0,009] | −0,011 [−0,013; −0,010] | −0,029 [−0,036; −0,023] |
+| html (41) | −0,005 [−0,005; −0,005] | −0,002 [−0,003; −0,001] | −0,0007 [−0,0009; −0,0006] | −0,0008 [−0,0015; −0,0001] |
+| attachment (30) | −0,006 [−0,007; −0,005] | −0,013 [−0,019; −0,009] | −0,006 [−0,008; −0,005] | −0,019 [−0,026; −0,015] |
+| engineered_all (134) | −0,143 [−0,147; −0,140] | −0,158 [−0,171; −0,145] | −0,183 [−0,188; −0,178] | −0,476 [−0,493; −0,457] |
+
+- Với cả hai classifier, hoán vị **bất kỳ** nhóm nào cũng làm giảm ROC-AUC và recall, với khoảng tin cậy không chứa 0.
+  Hoán vị cũng làm tăng FPR: MLP doc2vec +0,182 [0,180; 0,184], header +0,094 [0,092; 0,096], url +0,084 [0,082;
+  0,086]; XGBoost url +0,079 [0,077; 0,081], doc2vec +0,072 [0,070; 0,073], header +0,060 [0,059; 0,062]. ΔAP kèm
+  khoảng tin cậy có trong `permutation_overall.csv`.
+  - Xếp theo ΔROC-AUC, MLP dựa nhiều nhất vào doc2vec, rồi header, url, attachment, html; content gần như không đáng
+    kể. Xếp theo Δrecall thì khác: attachment (−0,013) đứng trên header (−0,011).
+  - Xếp theo ΔROC-AUC, XGBoost dựa nhiều nhất vào doc2vec (−0,028), rồi url (−0,016), header (−0,011), attachment
+    (−0,006); html gần như không đáng kể.
+  - Các thứ hạng này chỉ so điểm ước lượng: không có phép kiểm cặp giữa các nhóm.
+  - Độ dao động theo seed nhỏ hơn nhiều so với khoảng tin cậy (ví dụ MLP doc2vec ROC-AUC từ −0,089 đến −0,087).
+- Tổng ΔROC-AUC của 5 nhóm kỹ thuật riêng lẻ (MLP khoảng −0,037, XGBoost khoảng −0,036) nhỏ hơn nhiều so với hoán vị
+  cả 134 cột cùng lúc (−0,143 và −0,183). Khoảng cách này phù hợp với việc thông tin trùng lặp giữa các nhóm (hoán vị
+  một nhóm thì các nhóm còn lại bù vào), hoặc với tương tác phi tuyến/hiệu ứng ngưỡng giữa các nhóm; run này không
+  tách được hai khả năng. Δ nhỏ của một nhóm riêng lẻ không có nghĩa là nhóm đó vô dụng.
+- Theo nhóm dataset, mức `dataset_group`:
+  - attachment chủ yếu là malspam: recall giảm 0,109 với MLP và 0,158 với XGBoost, so với ≤ 0,006 ở các nguồn
+    phishing khác.
+  - url cũng ảnh hưởng mạnh nhất tới malspam (MLP −0,042, XGBoost −0,099); với XGBoost còn có nazario −0,045 và
+    phishing_pot −0,043.
+  - header làm FPR tăng nhiều nhất ở spamassassin (MLP +0,164) và trec (+0,141); với XGBoost, recall của epvme giảm
+    0,046.
+  - doc2vec làm FPR tăng ở mọi nguồn hợp lệ (MLP spamassassin +0,274, ceas +0,234, trec +0,228) và làm giảm recall
+    của epvme (−0,175), nazario (−0,148), malspam (−0,133); phishing_pot giảm ít nhất (−0,057).
+  - engineered_all làm recall của XGBoost giảm 0,45–0,58 ở cả bốn nguồn phishing.
+  - Chỉ 8 trên 126 ô theo nhóm dataset có khoảng tin cậy chứa 0; tất cả đều có |Δ| ≤ 0,013.
+- Ở mức `source` (Source gốc), 165 trên 406 ô có khoảng tin cậy chứa 0 và nguồn nhỏ nhất chỉ có n = 6
+  (phishing1.mbox), nên các ô của nguồn nhỏ không đáng tin.
+
+Tương phản biến thể (biến thể − biến thể chính; dấu * nghĩa là khoảng 95% không chứa 0):
+
+- **3a, IAP MLP**: cả 27 khoảng không chứa 0.
+  - Thêm envelope (`strip+envelope`) trên lát en: recall +0,199 [0,189; 0,210]*, FPR +0,029 [0,022; 0,036]*,
+    ROC-AUC +0,031 [0,028; 0,035]*. Trên non_en, FPR tăng +0,285*.
+  - Thay placeholder bằng URL (`link_url+bare`) trên lát en: ROC-AUC +0,089 [0,084; 0,094]*, recall +0,220*, trong khi
+    FPR chỉ tăng +0,002 [0,001; 0,003]*.
+- **3a, E-PhishGen MLP**: điểm giống hệt nhau giữa các biến thể header (Δ = 0, `Scores_identical`). `link_url` chỉ
+  đổi ROC-AUC rất ít (all −0,001*, en +0,001*, non_en −0,009*); khoảng của recall chứa 0. FPR trên lát all tăng
+  +0,0005 [0,0001; 0,0011]*, còn khoảng của FPR chạm 0 ở en/non_en.
+- **3b, IAP MLP**: 15 trên 18 khoảng không chứa 0.
+  - Lát manual_seed:
+    - `body_only+bare`: ROC-AUC −0,316 [−0,398; −0,233]*, recall −0,455*, FPR −0,245*.
+    - `body_only+sender`: ROC-AUC −0,126*, recall −0,139*, FPR −0,108*.
+    - `urls+bare`: ROC-AUC −0,100 [−0,153; −0,046]*, recall −0,069 [−0,129; −0,011]*, còn FPR +0,039
+      [−0,028; 0,102] có khoảng chứa 0.
+  - Lát rephrased:
+    - `urls+bare`: ROC-AUC −0,109*, recall −0,045*, FPR +0,056*.
+    - `body_only+sender`: ROC-AUC −0,017 [−0,037; 0,0001] có khoảng chứa 0.
+    - `body_only+bare`: FPR −0,015 [−0,060; 0,032] có khoảng chứa 0.
+- **3b, E-PhishGen MLP**: điểm giống hệt nhau giữa sender và bare. Bỏ URL không đổi gì có ý nghĩa trên manual_seed
+  (mọi khoảng chứa hoặc chạm 0); trên rephrased, ROC-AUC giảm −0,006 [−0,010; −0,003]*.
+- Như vậy, kết luận trước đây rằng lợi thế ngoài phân phối của IAP đến từ bằng chứng URL, header và Sender giờ có
+  khoảng tin cậy cặp, nhưng tùy lát:
+  - PhishFuzzer manual_seed: bỏ Sender hoặc URL làm IAP mất ROC-AUC và recall rõ rệt.
+  - PhishFuzzer rephrased: `body_only+sender` có ΔROC-AUC [−0,037; 0,0001], khoảng chứa 0.
+  - `body_only` cũng làm FPR giảm (manual_seed −0,108 với sender, −0,245 với bare), nên một phần mức giảm recall là
+    do điểm vận hành dịch chuyển; ROC-AUC là phép so không phụ thuộc ngưỡng.
+  - Trên E-PhishLLM, thêm header hoặc URL làm IAP được ROC-AUC và recall; thêm envelope cũng làm FPR tăng.
+  - E-PhishGen gần như không phản ứng với các biến thể này.
+- Phần (a) là bằng chứng trong cùng phân phối, chỉ đo mức một model cố định dựa vào thông tin (không phải giá trị của
+  nhóm khi train lại). Phần (b) mang theo các lưu ý của run 3a/3b (email không có header hoặc là email tổng hợp, sự
+  phụ thuộc vào hash seed của IAP, E-PhishGen được fit lại). Không đặt các số này cạnh số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1445,6 +1579,9 @@ song song với một lần đọc lại tập test để chẩn đoán); sau b�
 chạy lại 27/27 đạt; sau bản vá review cùng ngày (test đọc lại thất bại, nối `run()` với phép kiểm, từ chối
 đầu vào, phân rã Doc2Vec, `message_fields` với HTML và charset khác UTF-8) `tests.test_deployment_cost` có 37 test,
 đạt hết, khoảng 3 giây.
+Cũng ngày 3/12/2026, sau khi thêm `tests/test_group_importance.py` (13 test lúc đó, 16 sau bản vá review cùng ngày, khoảng 6 giây, run IAP tổng hợp với MLP
+và XGBoost nhỏ cùng hai run 3a/3b tổng hợp), 324 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 340 giây với `.venv`
+ở gốc (chạy song song với run `runs/2026-12-03_group_importance`). Sau bản vá review, 327 test chạy, đạt hết trừ 1 bị bỏ qua (QR).
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.

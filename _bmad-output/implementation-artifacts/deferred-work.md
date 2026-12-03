@@ -177,3 +177,6 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-distilbert-external-test.md`
   summary: On resume, distilbert_external.run should drop stale refusal/error/traceback/outputs keys from run_config.json before the new invocation writes its state.
   evidence: Edge review E5: the state update merges keys, so a refused-then-resumed run ends with status complete next to an old refusal message. Same root cause as the 4a E3 entry above; fix both together.
+- source_spec: `_bmad-output/implementation-artifacts/spec-group-importance.md`
+  summary: The README project tree omits block_ablation.py, phishfuzzer_test.py, download_phishfuzzer.py, distilbert_external.py and their tests from earlier phases.
+  evidence: The tree lists group_importance.py and deployment_cost.py but not these files, which exist at the root and in tests/; the omission predates the group-importance change.
