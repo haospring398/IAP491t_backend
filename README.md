@@ -1667,6 +1667,115 @@ lại, mà việc train và suy luận Doc2Vec của gensim phụ thuộc vào n
   Decision Q2 không dựng; đó là việc tiếp theo, và không bao giờ được dùng 3a/3b hay test để chọn ngưỡng. Một seed
   train, một run; số 3a/3b mang theo các lưu ý của run 3a/3b. Không đặt các số này cạnh số chép từ bài báo.
 
+## Ngưỡng thứ hai cho email không có header From (`headerless_threshold.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-headerless-threshold.md`. Câu hỏi: MLP của run tăng cường
+(`runs/2026-12-03_augment_train`) xếp hạng email không header tốt, nhưng ngưỡng duy nhất 0,019353 (chọn trên validation
+gốc, nơi email có header) gắn cờ quá nhiều email hợp lệ không header. Một ngưỡng thứ hai, chọn trên bản validation đã
+bỏ header, có sửa được điều đó không? Không train lại.
+
+```powershell
+.venv311/Scripts/python.exe headerless_threshold.py --output runs/<YYYY-MM-DD>_headerless_threshold `
+    [--augment-run runs/2026-12-03_augment_train] [--augment-export runs/2026-12-03_augment_export_r2] `
+    [--external-augment runs/2026-12-03_external_test_augment] [--iap-run runs/2026-11-08_baseline_v6_local] `
+    [--ephishllm-run runs/2026-11-25_external_test/ephishllm] `
+    [--phishfuzzer-run runs/2026-12-01_external_test/phishfuzzer] [--workers N]
+```
+
+- **Quy tắc định tuyến (phương án B, quyết định 2026-12-04, cố định trước khi chấm):** email không có header ⇔
+  `hdr_from_header_count == 0` (feature thô, chưa scale). Email có header From giữ ngưỡng 1 (ngưỡng run_manifest của
+  MLP tăng cường) nên theo cách dựng nhãn của nó **giống hệt** nhánh một ngưỡng; email không có dùng ngưỡng 2.
+  Quy tắc áp cho mọi email, kể cả các dòng v6 vốn đã không có From. Giá trị feature lấy từ `features_<split>.npy` của
+  export (hoặc `test_transformed/<biến đổi>/features.npy`) cho dòng v6, và tính bằng `pipeline_cache._process` trên byte
+  `.eml` trong `emails.zip` cho 3a/3b.
+- **Ngưỡng 2** (chỉ validation): đọc lại email thô của validation v6 bằng `ephishgen_iap.iter_split_raw` (khoá dedup
+  phải khớp, sai thì chỉ ghi `reread_failures.csv`, exit 2), kiểm môi trường trên 1.000 dòng chưa biến đổi
+  (`default_rng(0)`, như build-export; sai thì không ghi gì và báo dùng `.venv311`), bỏ header bằng
+  `augment_training.transform_email(raw, 'strip_headers')`, trích lại feature, vector hoá bằng run tăng cường, rồi
+  `evaluate.select_threshold` (recall lớn nhất với precision ≥ 0,9; không đạt thì F2 và `precision_target_met: false`)
+  trên các dòng của bản sao mà quy tắc chuyển sang ngưỡng 2. Dòng biến đổi lỗi giữ dòng gốc và được liệt kê.
+- **Arm:** tăng cường một ngưỡng, tăng cường hai ngưỡng (so sánh chính: hai − một) và MLP IAP đóng băng ở ngưỡng của
+  nó (phụ: hai − đóng băng, chỉ nơi điểm của nó đã có: test v6 qua `data_X_test`, 3a/3b qua `scores.csv.gz`; không có
+  trên bản test biến đổi). ΔRecall, ΔFPR, ΔPrecision với 1.000 lần bootstrap cụm seed 0 (v6: `_group`; 3a: dòng; 3b:
+  `Original_ID` trên Phishing ∪ Valid), cùng trọng số cho mọi arm của một ô, McNemar chính xác; ROC-AUC/AP không đổi theo
+  ngưỡng, không có so sánh và được lặp lại thành cột `New-`/`Baseline-` trên mỗi dòng. Trên v6 và bản test biến đổi có
+  thêm tập con `threshold2_rows` (chỉ các dòng đi ngưỡng 2).
+- Trước khi ghi, script kiểm như `augment_training.py compare` (hash artifact, TN/FP/FN/TP, export đúng là
+  `settings.features_from`, hai run 3a/3b giữ cùng dòng và mỗi arm bằng ô `results.csv`) cộng `emails.zip` của hai run
+  3a/3b phải khớp hash và giống nhau. Chỉ thư mục mới hoặc rỗng; tự chạy lại dưới PYTHONHASHSEED=0; `run_config.json`
+  khoá hash đầu vào, hash code, thư viện, quy tắc định tuyến và hai ngưỡng.
+
+| File | Nội dung |
+| --- | --- |
+| `thresholds.json` | Hai ngưỡng, quy tắc, precision/recall validation, `precision_target_met`, số dòng bản sao |
+| `validation_copy.csv` | Mỗi dòng validation: changed, lỗi, `hdr_from_header_count`, route, điểm MLP |
+| `routes.csv` | Số dòng mỗi ngưỡng phục vụ theo đánh giá × biến thể × lát (v6 và validation thêm theo Source) |
+| `in_distribution.csv` | Test v6 (all / threshold2_rows): two − single và two − frozen |
+| `transformed_test.csv` | Ba bản test biến đổi: two − single |
+| `external_contrasts.csv` | Mọi biến thể × lát của 3a/3b: two − single và two − frozen |
+
+**Run tham chiếu `runs/2026-12-04_headerless_threshold_r2`** (4/12/2026, khoảng 25 phút, `status: complete`, 4 worker; thay thế `runs/2026-12-04_headerless_threshold`, có sáu file kết quả giống hệt byte nhưng hash code từ trước bản vá review; không sửa thư mục đó).
+Mọi phép kiểm đạt; kiểm môi trường 1.000/1.000 (sai lệch 0); 0 dòng đọc lại lỗi; bản sao validation đổi 74.364 trên
+78.662 dòng, 6 dòng lỗi biến đổi giữ dòng gốc. Chỉ ghi lại: dòng validation không đổi tái tạo `data_X_validation` của
+run đúng 0 sai lệch, và `select_threshold` trên `data_X_validation` cho lại đúng ngưỡng 1. **Không có gì được chọn
+trên test, bản test biến đổi hay 3a/3b**; ngưỡng 2 cố định trước khi chấm chúng.
+
+- **Ngưỡng 1 = 0,019353** (run_manifest). **Ngưỡng 2 = 0,073751**, chọn trên 78.656 dòng bản sao đi ngưỡng 2 (12.818
+  phishing, 65.838 hợp lệ): precision 0,9004, recall 0,9863, `precision_target_met: true`.
+- **Số dòng mỗi ngưỡng** (`routes.csv`): test v6 74.231 / 4.167 (ngưỡng 1 / ngưỡng 2; 4.167 = Enron.csv 3.047, Ling.csv
+  468, EPVME 593, TREC_06.csv 39, malspam 19, phishing-2019 1); validation gốc 74.360 / 4.302; bản sao validation
+  6 / 78.656; bản test `strip_headers` 5 / 78.393, `both` 6 / 78.392, `strip_links` 74.231 / 4.167; 3a: mọi biến thể
+  `bare` toàn bộ 16.616 dòng đi ngưỡng 2, mọi biến thể `envelope` toàn bộ ngưỡng 1; 3b: `bare` toàn bộ ngưỡng 2
+  (manual_seed 203, rephrased 1.218), `sender` toàn bộ ngưỡng 1 (nên hai − một bằng 0 đúng).
+
+MLP, khoảng 95% bootstrap theo cụm (dấu * nghĩa là khoảng không chứa 0); trong ngoặc là giá trị arm mới / arm gốc.
+Bản test biến đổi chỉ có hai arm tăng cường (spec), nên không có cột hai − đóng băng.
+
+| Đánh giá | Hai − một: ΔRecall | Hai − một: ΔFPR | Hai − một: ΔPrecision | Hai − đóng băng: ΔRecall | Hai − đóng băng: ΔFPR | Hai − đóng băng: ΔPrecision |
+| --- | --- | --- | --- | --- | --- | --- |
+| Test v6, all | 0 [0; 0] | −0,0006 [−0,0008; −0,0004]* (0,0214 / 0,0220) | +0,0024 [0,0017; 0,0032]* (0,9029 / 0,9005) | −0,0009 [−0,0020; 0,0001] (0,9968 / 0,9977) | −0,0015 [−0,0033; 0,0001] (0,0214 / 0,0229) | +0,0060 [−0,0006; 0,0137] (0,9029 / 0,8969) |
+| Test v6, 4.167 dòng không From | 0 [0; 0] | −0,0110 [−0,0144; −0,0078]* (0,0084 / 0,0194) | +0,0546 [0,0395; 0,0713]* (0,9533 / 0,8987) | 0 [0; 0] | +0,0020 [−0,0011; 0,0050] (0,0084 / 0,0065) | −0,0105 [−0,0273; 0,0062] (0,9533 / 0,9638) |
+| Test biến đổi `strip_headers` | −0,0045 [−0,0060; −0,0033]* (0,9906 / 0,9951) | −0,0212 [−0,0226; −0,0198]* (0,0216 / 0,0428) | +0,0786 [0,0712; 0,0857]* (0,9015 / 0,8229) | — | — | — |
+| Test biến đổi `both` | −0,0079 [−0,0100; −0,0061]* (0,9845 / 0,9924) | −0,0249 [−0,0265; −0,0233]* (0,0234 / 0,0482) | +0,0896 [0,0815; 0,0972]* (0,8938 / 0,8042) | — | — | — |
+| Test biến đổi `strip_links` | −0,0001 [−0,0003; 0] (0,9946 / 0,9946) | −0,0006 [−0,0008; −0,0004]* (0,0218 / 0,0224) | +0,0024 [0,0016; 0,0032]* (0,9009 / 0,8986) | — | — | — |
+| 3a `strip+bare`, all | −0,049 [−0,054; −0,045]* (0,801 / 0,850) | −0,070 [−0,075; −0,064]* (0,401 / 0,470) | +0,023 [0,020; 0,026]* (0,662 / 0,639) | +0,347 [0,337; 0,358]* (0,801 / 0,453) | +0,155 [0,146; 0,165]* (0,401 / 0,245) | +0,018 [0,009; 0,025]* (0,662 / 0,644) |
+| 3a `strip+bare`, en | −0,063 [−0,069; −0,057]* (0,734 / 0,797) | −0,088 [−0,095; −0,080]* (0,115 / 0,203) | +0,064 [0,058; 0,070]* (0,874 / 0,810) | +0,410 [0,397; 0,421]* (0,734 / 0,324) | +0,067 [0,058; 0,077]* (0,115 / 0,048) | −0,007 [−0,021; 0,008] (0,874 / 0,881) |
+| 3a `strip+bare`, non_en | −0,013 [−0,017; −0,008]* (0,981 / 0,993) | −0,035 [−0,042; −0,029]* (0,944 / 0,979) | +0,006 [0,004; 0,008]* (0,444 / 0,438) | +0,180 [0,164; 0,197]* (0,981 / 0,801) | +0,323 [0,305; 0,341]* (0,944 / 0,621) | −0,054 [−0,062; −0,045]* (0,444 / 0,498) |
+| 3b `urls+bare`, manual_seed | −0,010 [−0,032; 0] (0,950 / 0,960) | −0,049 [−0,094; −0,010]* (0,882 / 0,931) | +0,011 [−0,001; 0,025] (0,516 / 0,505) | +0,089 [0,011; 0,160]* (0,950 / 0,861) | −0,020 [−0,107; 0,064] (0,882 / 0,902) | +0,030 [−0,003; 0,063] (0,516 / 0,486) |
+| 3b `urls+bare`, rephrased | −0,035 [−0,060; −0,015]* (0,924 / 0,959) | −0,038 [−0,057; −0,020]* (0,935 / 0,972) | +0,001 [−0,008; 0,008] (0,495 / 0,494) | +0,053 [0,013; 0,094]* (0,924 / 0,871) | +0,013 [−0,020; 0,050] (0,935 / 0,922) | +0,011 [−0,004; 0,027] (0,495 / 0,484) |
+| 3b `body_only+bare`, manual_seed | −0,050 [−0,101; −0,010]* (0,832 / 0,881) | −0,049 [−0,092; −0,010]* (0,853 / 0,902) | −0,0005 [−0,020; 0,017] (0,491 / 0,492) | +0,356 [0,255; 0,457]* (0,832 / 0,475) | +0,235 [0,128; 0,337]* (0,853 / 0,618) | +0,059 [−0,003; 0,124] (0,491 / 0,432) |
+| 3b `body_only+bare`, rephrased | −0,040 [−0,064; −0,019]* (0,911 / 0,950) | −0,034 [−0,051; −0,020]* (0,940 / 0,974) | −0,002 [−0,010; 0,006] (0,490 / 0,491) | +0,089 [0,045; 0,135]* (0,911 / 0,822) | +0,088 [0,044; 0,135]* (0,940 / 0,851) | +0,001 [−0,017; 0,020] (0,490 / 0,489) |
+
+- **Trong phân phối:** trên test v6 hai ngưỡng chỉ đổi 39 nhãn, tất cả là FP thành TN (ΔRecall đúng 0, McNemar p
+  3,6e-12); trên 4.167 dòng không From, FPR từ 0,0194 xuống 0,0084, ngang MLP đóng băng (0,0065, khoảng chứa 0). Trên bản
+  test `strip_headers`, FPR về 0,0216 (ngang test v6 gốc 0,0220) với recall giảm 0,0045 (0,9906); `both` tương tự (FPR
+  0,0482 → 0,0234, recall 0,9924 → 0,9845), `strip_links` gần như không đổi (chỉ 4.167 dòng đi ngưỡng 2). Kết quả này
+  phần lớn là **đúng như cách dựng**: ngưỡng 2 được chọn trên cùng phép biến đổi `strip_headers`, áp lên split
+  validation cùng phân phối với test, nên việc FPR của bản test `strip_headers` quay về mức test gốc là điều chờ đợi,
+  không phải bằng chứng độc lập; bằng chứng ngoài phân phối là 3a en bên dưới. Bản test biến đổi là bằng chứng trong
+  phân phối, không phải tập ngoài. MLP đóng băng không được chấm trên bản test biến đổi trong run này; theo
+  `runs/2026-12-03_augment_compare_r2/transformed_test.csv`, trên bản `strip_headers` nó có recall 0,9887 và FPR 0,1103
+  ở ngưỡng của nó, so với 0,9906 / 0,0216 của hai ngưỡng (hai số không ghép cặp trong run này, không có khoảng tin cậy
+  cặp).
+- **3a (E-PhishLLM):** trên en, ngưỡng 2 đổi điểm vận hành của run tăng cường từ FPR 0,203 / recall 0,797 sang FPR
+  0,115 / recall 0,734 (precision 0,810 → 0,874). So với MLP đóng băng (FPR 0,048 / recall 0,324), nó vẫn gắn cờ nhiều
+  email hợp lệ hơn nhưng bắt hơn gấp đôi số phishing; precision en ngang nhau (0,874 so với 0,881, khoảng chứa 0).
+  ROC-AUC không đổi theo ngưỡng (en 0,878 so với 0,781 của run đóng băng). Trên non_en FPR vẫn 0,944 (recall 0,981):
+  thứ hạng ở đó yếu (ROC-AUC `strip+bare` non_en 0,710 so với 0,657 của run đóng băng; `link_url+bare` 0,795 so với
+  0,811), nên không ngưỡng nào tách được email hợp lệ không phải tiếng Anh mà không mất phần lớn phishing.
+- **3b (PhishFuzzer):** biến thể chính `urls+sender` có From nên không đổi (Δ = 0). Ở `bare`, FPR giảm ít (manual_seed
+  `body_only+bare` 0,902 → 0,853, `urls+bare` 0,931 → 0,882) và vẫn rất cao, precision không đổi (khoảng chứa 0). Thứ
+  hạng gần mức đoán ngẫu nhiên: ROC-AUC tăng cường / đóng băng `urls+bare` 0,629 / 0,616 (manual_seed) và 0,609 / 0,619
+  (rephrased), `body_only+bare` 0,497 / 0,399 và 0,598 / 0,602; ngay cả `urls+sender` chỉ 0,699 / 0,716 và 0,693 /
+  0,727.
+- **Kết luận:** ngưỡng thứ hai chọn trên validation bỏ header đưa FPR của run tăng cường trên email không header trong
+  phân phối về mức test gốc, nhưng điều này phần lớn đúng như cách dựng (chọn trên cùng phép biến đổi, cùng phân phối).
+  Bằng chứng ngoài phân phối là 3a en: FPR 0,203 → 0,115 với recall 0,797 → 0,734 và precision ngang MLP đóng băng.
+  Theo cách dựng, ngưỡng thứ hai không đổi nhãn nào của email có From. Nó không sửa được non_en và PhishFuzzer: ở đó
+  ROC-AUC chỉ 0,50–0,71, nên vấn đề là thứ hạng chứ không phải ngưỡng. Một seed train, một run; mỗi khoảng tính riêng
+  cho từng ô, không hiệu chỉnh so sánh bội; số 3a/3b mang theo các lưu ý của run 3a/3b. Không đặt các số này cạnh số
+  chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1719,6 +1828,14 @@ Cũng ngày 3/12/2026, sau khi thêm `tests/test_augment_training.py` (23 test l
 build-export trên corpus tổng hợp với mọi dòng từ chối, compare trên hai run IAP tổng hợp và các run 3a/3b tổng hợp),
 350 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 390 giây với `.venv` ở gốc (chạy song song với `train.py` của
 `runs/2026-12-03_augment_train`).
+Ngày 4/12/2026, sau khi thêm `tests/test_headerless_threshold.py` (21 test lúc đó, khoảng 13 giây với `.venv311`: quy
+tắc định tuyến, chọn ngưỡng 2 và nhánh F2, mọi dòng từ chối của spec, khoảng tin cậy/McNemar so với tính tay, trên thế
+giới tổng hợp của `tests/test_augment_training.py` cộng `emails.zip`), 382 test chạy, đạt hết trừ 1 bị bỏ qua (QR),
+khoảng 470 giây với `.venv` ở gốc (chạy song song với `runs/2026-12-04_headerless_threshold`). Sau bản vá review cùng
+ngày, 387 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 457 giây với `.venv` ở gốc; `tests.test_headerless_threshold` có 26 test (khoảng 16 giây, đạt hết với `.venv311`): thêm so dòng có From với
+ô `results.csv` và TN/FP/FN/TP tính lại, định tuyến theo byte `.eml` (member envelope không có From đi ngưỡng 2), tính
+lại độc lập điểm bản sao validation và ngưỡng 2, tính lại giá trị `transformed_test.csv`, dòng validation biến đổi lỗi,
+và baseline đóng băng bằng `evaluation_results.csv`.
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.

@@ -186,3 +186,6 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-augmented-training.md`
   summary: The AGENTS.md augment_training entry reports the new run's transformed-test FPR (0.043–0.048 vs 0.022 on v6 test) without the frozen side, whose direction differs by transform (strip_headers 0.110 → 0.043, both 0.029 → 0.048).
   evidence: runs/2026-12-03_augment_compare/transformed_test.csv FPR rows; README.md already shows both sides.
+- source_spec: `_bmad-output/implementation-artifacts/spec-headerless-threshold.md`
+  summary: The AGENTS.md headerless_threshold entry gives "strip_headers copy 5 / 78,393" without saying it is the transformed test copy and omits the validation copy's own route count (6 / 78,656).
+  evidence: routes.csv of runs/2026-12-04_headerless_threshold; README.md already labels both correctly.
