@@ -189,3 +189,12 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-headerless-threshold.md`
   summary: The AGENTS.md headerless_threshold entry gives "strip_headers copy 5 / 78,393" without saying it is the transformed test copy and omits the validation copy's own route count (6 / 78,656).
   evidence: routes.csv of runs/2026-12-04_headerless_threshold; README.md already labels both correctly.
+- source_spec: `_bmad-output/implementation-artifacts/spec-calibration.md`
+  summary: The AGENTS.md root-tests sentence for the calibration suite ("403 of 403 ran") sits before two older entries and breaks the "N of N+1 passed and 1 skipped" pattern.
+  evidence: AGENTS.md "Root tests" bullet after the 2026-12-04 calibration change; blind and verification-gap reviews.
+- source_spec: `_bmad-output/implementation-artifacts/spec-calibration.md`
+  summary: The AGENTS.md calibration entry lacks the "never edit … for it" list that every other experiment entry carries.
+  evidence: The spec's Never list (train.py, evaluate.py, ephishgen_*.py, distilbert_*.py, augment_training.py, headerless_threshold.py, …) is not mirrored in AGENTS.md.
+- source_spec: `_bmad-output/implementation-artifacts/spec-calibration.md`
+  summary: The AGENTS.md calibration entry's phrase "all plus each dataset_ablation group, all single-class" reads as if slice all were single-class.
+  evidence: Only the per-dataset-group v6 slices are single-class; blind review.

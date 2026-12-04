@@ -39,10 +39,11 @@ PhishingEmailDetection/
 ├── deployment_cost.py        # đo độ trễ, bộ nhớ, dung lượng artifact, thời gian train của IAP, E-PhishGen, DistilBERT
 ├── group_importance.py       # độ quan trọng hoán vị theo nhóm feature của IAP trên test v6, tương phản biến thể 3a/3b
 ├── augment_training.py       # train IAP trên email bỏ header/bỏ link (export mới) và so với run đóng băng
+├── calibration.py            # reliability, Brier, ECE của 5 detector trên test v6 và 3a/3b; Platt/isotonic fit trên validation v6
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py, test_augment_training.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py, test_augment_training.py, test_calibration.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1776,6 +1777,117 @@ Bản test biến đổi chỉ có hai arm tăng cường (spec), nên không c�
   cho từng ô, không hiệu chỉnh so sánh bội; số 3a/3b mang theo các lưu ý của run 3a/3b. Không đặt các số này cạnh số
   chép từ bài báo.
 
+## Hiệu chỉnh xác suất: reliability, Brier, ECE (`calibration.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-calibration.md`. Câu hỏi: điểm của các detector cách xác suất thật bao
+xa, trong phân phối (test v6) và khi đổi nguồn (3a/3b)? Ngưỡng vận hành rất nhỏ (MLP IAP 0,0167, DistilBERT 0,000154)
+và mọi detector gắn cờ quá nhiều email ngoài. Không train lại; chạy bằng `.venv` ở gốc, khoảng 1 phút.
+
+```powershell
+.venv/Scripts/python.exe calibration.py --output runs/<YYYY-MM-DD>_calibration [--resamples 1000]
+```
+
+- **Model và điểm** (xác suất lớp dương như đã lưu hoặc tính lại): MLP và XGBoost của
+  `runs/2026-11-08_baseline_v6_local`, MLP của `runs/2026-12-03_augment_train` (`predict_proba` trên
+  `data_X_validation`/`data_X_test` của chính run đó); DistilBERT `runs/2026-12-01_distilbert`, epoch 2 được chọn
+  (cột `DistilBERT` và `DistilBERT_margin` của `validation_scores.csv.gz`/`test_scores.csv.gz`); MLP E-PhishGen
+  `runs/2026-11-24_ephishgen_tfidf/scores/MLP.npz`. Trên 3a/3b: biến thể chính (3a `strip+bare`, 3b `urls+sender`)
+  từ `scores.csv.gz` của run 3a/3b đóng băng (`IAP:MLP`, `IAP:XGBoost`, `EPhishGen:MLP`), của
+  `runs/2026-12-03_external_test_augment` (`IAP:MLP`) và của `runs/2026-12-01_distilbert_external_r2`.
+- **Hiệu chỉnh lại, chỉ fit trên validation v6:** Platt = hồi quy logistic không phạt trên logit(xác suất kẹp vào
+  [1e-15, 1 − 1e-15]), riêng DistilBERT trên margin; isotonic = `IsotonicRegression(out_of_bounds='clip')` trên xác
+  suất. Mỗi model fit một lần trên toàn bộ điểm và nhãn validation v6 của nó, rồi áp nguyên cho test và 3a/3b. Tham số
+  Platt và các điểm gãy isotonic nằm trong `calibrators.json` (không pickle). Script áp chính bản JSON đó (khớp sklearn,
+  sai lệch 0) và ghi lại nó trong `run_config.json`.
+- **Chỉ số** theo model × đánh giá × lát × hiệu chỉnh (`raw`, `platt`, `isotonic`): Brier, ECE (10 bin độ rộng bằng
+  nhau trên [0, 1], trung bình có trọng số của |điểm trung bình − tỷ lệ dương|, bin rỗng ghi count 0 và bị bỏ), log loss
+  (điểm kẹp vào [1e-15, 1 − 1e-15]), ROC-AUC (NaN khi lát chỉ có một lớp), n, tỷ lệ dương. Lát: test v6 (all và từng
+  nhóm dataset; mỗi nhóm chỉ có một lớp), 3a all/en/non_en, 3b manual_seed/rephrased (Phishing ∪ Valid). Khoảng 95%
+  cho Brier, ECE và ΔBrier/ΔECE (hiệu chỉnh − raw) từ 1.000 lần bootstrap cụm seed 0 (v6: `_group`; 3a: dòng; 3b:
+  `Original_ID`); mọi model và hiệu chỉnh của một lát dùng chung các lần bốc.
+- **Kiểm trước khi ghi** (exit 2, không ghi gì):
+  - Hai run IAP qua `et.check_iap_static`, TN/FP/FN/TP test ở ngưỡng run_manifest bằng `evaluation_results.csv`.
+  - Run DistilBERT và 1b hoàn tất, file điểm khớp hash đã ghi, TN/FP/FN/TP test bằng `evaluation_results.csv`; chọn lại
+    ngưỡng trên điểm validation phải cho đúng ngưỡng đã ghi.
+  - Mọi dòng validation/test thẳng hàng với RecordId và nhãn của export v6.
+  - Run 3a/3b hoàn tất, `scores.csv.gz` khớp `outputs_sha256`, đúng run IAP (`iap_run_sha256`) và đúng ngưỡng.
+  - Dòng giữ lại và nhãn giống hệt giữa ba run của mỗi tập. Mỗi cột điểm tái tạo đúng ô `results.csv` của run đó.
+  - Chỉ thư mục `--output` mới hoặc rỗng.
+
+| File | Nội dung |
+| --- | --- |
+| `calibration.csv` | Brier/ECE kèm khoảng, log loss, ROC-AUC, n, tỷ lệ dương, điểm trung bình, số bin rỗng |
+| `deltas.csv` | Platt/isotonic − raw: ΔBrier, ΔECE kèm khoảng; Δlog loss, ΔROC-AUC (chỉ điểm, không khoảng) |
+| `reliability_bins.csv` | Mỗi bin: count, điểm trung bình, tỷ lệ dương, \|chênh lệch\| |
+| `calibrators.json` | Tham số Platt, điểm gãy isotonic, chẩn đoán in-sample trên validation |
+| `plots/reliability_*.png` | Biểu đồ reliability raw/platt/isotonic: test v6 all và từng lát 3a/3b |
+
+**Run tham chiếu `runs/2026-12-04_calibration_r2`** (4/12/2026, 49 giây, `status: complete`, mọi phép kiểm đạt; TN/FP/FN/TP
+khớp cho cả năm model). Run này thay cho `runs/2026-12-04_calibration`: `calibration.csv`, `reliability_bins.csv` và mọi
+số của hai run giống hệt nhau, nhưng run đầu chạy bằng code trước bản vá review (hash code không còn khớp, `deltas.csv`
+chỉ có một cột `Valid-resamples`, `calibrators.json` chưa có `positive_slope`). Không sửa run cũ. **Mọi calibrator chỉ fit trên validation v6; không fit, chọn hay chỉnh gì trên test hay 3a/3b.**
+
+Test v6, lát all (n 78.398, 16,6% phishing, 67.009 cụm), khoảng 95% bootstrap cụm (dấu * nghĩa là khoảng Δ không chứa 0):
+
+| Model | Brier raw | ECE raw | Brier / ECE Platt | ΔBrier / ΔECE Platt | Brier / ECE isotonic | ΔBrier / ΔECE isotonic |
+| --- | --- | --- | --- | --- | --- | --- |
+| MLP IAP | 0,0038 [0,0032; 0,0046] | 0,0017 [0,0013; 0,0027] | 0,0038 / 0,0015 | −0,00006 [−0,00016; 0,00002] / −0,0002 [−0,0007; 0,0003] | 0,0038 / 0,0014 | −0,00004 [−0,00011; 0,00002] / −0,0003 [−0,0005; 0,0001] |
+| XGBoost IAP | 0,0064 [0,0059; 0,0070] | 0,0114 [0,0109; 0,0122] | 0,0059 / 0,0011 | −0,00049 [−0,00064; −0,00030]* / −0,0103 [−0,0113; −0,0092]* | 0,0059 / 0,0012 | −0,00045 [−0,00061; −0,00028]* / −0,0102 [−0,0112; −0,0090]* |
+| MLP tăng cường | 0,0043 [0,0037; 0,0053] | 0,0021 [0,0015; 0,0032] | 0,0042 / 0,0021 | −0,00010 [−0,00029; 0,00004] / −0,0001 [−0,0010; 0,0009] | 0,0043 / 0,0013 | −0,00005 [−0,00016; 0,00004] / −0,0008 [−0,0013; −0,0003]* |
+| DistilBERT | 0,0044 [0,0036; 0,0054] | 0,0042 [0,0034; 0,0052] | 0,0040 / 0,0019 | −0,00042 [−0,00053; −0,00032]* / −0,0023 [−0,0028; −0,0015]* | 0,0036 / 0,0008 | −0,00083 [−0,00117; −0,00054]* / −0,0034 [−0,0041; −0,0023]* |
+| MLP E-PhishGen | 0,0174 [0,0161; 0,0189] | 0,0101 [0,0087; 0,0119] | 0,0168 / 0,0024 | −0,00063 [−0,00088; −0,00039]* / −0,0077 [−0,0087; −0,0058]* | 0,0167 / 0,0017 | −0,00075 [−0,00097; −0,00054]* / −0,0084 [−0,0089; −0,0066]* |
+
+3a/3b, raw, biến thể chính (Brier / ECE kèm khoảng; tỷ lệ phishing 3a all 0,495, en 0,521, non_en 0,434; 3b 0,498):
+
+| Model | 3a all | 3a en | 3a non_en | 3b manual_seed (n 203) | 3b rephrased (n 1.218) |
+| --- | --- | --- | --- | --- | --- |
+| MLP IAP | 0,376 [0,369; 0,383] / 0,364 [0,356; 0,371] | 0,407 [0,399; 0,416] / 0,411 [0,401; 0,419] | 0,306 [0,295; 0,317] / 0,267 [0,254; 0,281] | 0,319 [0,267; 0,372] / 0,301 [0,251; 0,373] | 0,336 [0,288; 0,384] / 0,321 [0,271; 0,378] |
+| XGBoost IAP | 0,280 [0,275; 0,285] / 0,221 [0,214; 0,228] | 0,230 [0,224; 0,235] / 0,171 [0,164; 0,180] | 0,393 [0,382; 0,402] / 0,384 [0,370; 0,398] | 0,283 [0,242; 0,323] / 0,251 [0,198; 0,317] | 0,311 [0,272; 0,353] / 0,300 [0,247; 0,358] |
+| MLP tăng cường | 0,253 [0,247; 0,258] / 0,230 [0,224; 0,237] | 0,192 [0,185; 0,199] / 0,188 [0,180; 0,195] | 0,389 [0,377; 0,400] / 0,388 [0,374; 0,401] | 0,348 [0,294; 0,403] / 0,356 [0,298; 0,422] | 0,393 [0,339; 0,450] / 0,384 [0,328; 0,447] |
+| DistilBERT | 0,318 [0,312; 0,325] / 0,317 [0,310; 0,324] | 0,210 [0,203; 0,217] / 0,208 [0,201; 0,215] | 0,561 [0,547; 0,574] / 0,562 [0,548; 0,576] | 0,505 [0,435; 0,568] / 0,506 [0,435; 0,569] | 0,514 [0,452; 0,580] / 0,515 [0,452; 0,582] |
+| MLP E-PhishGen | 0,264 [0,258; 0,270] / 0,241 [0,234; 0,248] | 0,186 [0,180; 0,193] / 0,160 [0,154; 0,168] | 0,440 [0,428; 0,452] / 0,424 [0,409; 0,438] | 0,410 [0,346; 0,469] / 0,385 [0,331; 0,464] | 0,448 [0,396; 0,504] / 0,432 [0,380; 0,494] |
+
+- **Trong phân phối, điểm đã gần xác suất.** Bằng chứng chính là Brier và log loss, không phải ECE riêng lẻ. Brier raw
+  trên test v6 từ 0,0038 (MLP IAP) đến 0,0174 (MLP E-PhishGen) và log loss từ 0,019 đến 0,071, so với 0,139 và 0,450
+  khi luôn đoán tỷ lệ dương 0,166. Hiệu chỉnh lại chỉ giảm Brier tối đa 0,0008 và log loss tối đa 0,013; nếu điểm lệch xa
+  xác suất thì hai số này phải giảm nhiều hơn. ECE raw từ 0,0017 (MLP IAP) đến 0,0114 (XGBoost IAP), nhưng với 10 bin
+  độ rộng bằng nhau, 95,7–99,8% điểm test v6 nằm ở hai bin ngoài cùng ([0; 0,1) và [0,9; 1]), nên ECE chủ yếu đo hai bin
+  đó và gần như không nói gì về vùng quanh ngưỡng. ECE còn bị lệch lên (lỗi trong từng bin cộng theo giá trị tuyệt đối),
+  nên khoảng percentile của nó lệch một phía (MLP IAP raw 0,0017 [0,0013; 0,0027]). Với MLP IAP và MLP tăng cường, hiệu chỉnh lại gần như không đổi gì: các khoảng ΔBrier chứa 0,
+  chỉ ΔECE isotonic của MLP tăng cường (−0,0008) loại trừ 0. XGBoost IAP lệch nhiều nhất: điểm trung bình 0,1716 so với
+  tỷ lệ dương 0,1664, còn ở các bin giữa tỷ lệ phishing lại cao hơn điểm (xem `plots/reliability_v6_test_all.png`);
+  Platt đưa ECE về 0,0011. DistilBERT (isotonic: ECE 0,0042 → 0,0008) và MLP E-PhishGen (0,0101 →
+  0,0017) cũng cải thiện rõ, với khoảng ΔBrier và ΔECE không chứa 0. Platt giữ nguyên ROC-AUC (mọi hệ số góc dương);
+  isotonic đổi ROC-AUC trên test v6 dưới 0,0001. Run này không đo hiệu chỉnh ở vùng quanh ngưỡng vận hành (0,0167,
+  0,000154 đều nằm trong bin đầu, nơi chứa phần lớn email hợp lệ), nên không kết luận được điểm ở đúng ngưỡng có nghĩa
+  là bao nhiêu phần trăm phishing. Các ngưỡng này do quy tắc chọn ngưỡng đặt ra (recall lớn nhất với precision
+  validation ≥ 0,9).
+- **Hệ số Platt** (`calibrators.json`, fit trên validation, Platt = expit(a·x + b), x = logit hoặc margin): MLP IAP
+  a 0,804 / b −0,218, MLP tăng cường 0,703 / −0,409, DistilBERT 0,581 / 0,275 (trên margin), MLP E-PhishGen 0,592 /
+  0,211, XGBoost IAP 1,723 / 0,283. Mọi a đều dương, nên Platt giữ nguyên thứ hạng. a < 1 nghĩa là điểm quá tự tin
+  (Platt kéo logit về gần 0, tức kéo điểm về phía 0,5); a > 1 nghĩa là XGBoost thiếu tự tin (Platt đẩy điểm ra xa 0,5).
+- **Theo nhóm dataset** (mỗi lát một lớp, ROC-AUC NaN): ECE raw cao nhất ở nguồn phishing, nhất là malspam (MLP
+  E-PhishGen 0,195, XGBoost 0,083, MLP IAP 0,021) và EPVME (0,097 / 0,054 / 0,017); ở nguồn hợp lệ ECE ≤ 0,048 (cao
+  nhất là XGBoost trên SpamAssassin).
+- **3a/3b: xa xác suất, và hiệu chỉnh từ v6 không sửa được.** Brier raw từ 0,186 đến 0,561, ECE từ 0,160 đến 0,562.
+  - Hướng lệch khác nhau theo model. Trên 3a en, MLP IAP có điểm trung bình 0,113 trong khi 52% là phishing (đoán quá
+    thấp). Trên 3a non_en, DistilBERT có điểm trung bình 0,996 trong khi 43% là phishing (đoán quá cao).
+  - Hiệu chỉnh từ validation v6 làm XGBoost IAP tệ hơn ở mọi lát 3a/3b (ΔBrier +0,020 đến +0,093, khoảng không chứa
+    0). Với bốn model còn lại, mọi ô (lát × Platt/isotonic) đều giảm Brier (từ 0,001 đến 0,057), trừ đúng hai ô của MLP
+    tăng cường trên 3a en: Platt +0,0015 [0,0008; 0,0022] (khoảng không chứa 0) và isotonic +0,0004 [−0,0002; 0,0010].
+    Về ECE còn thêm MLP IAP trên 3a en (+0,0006 và +0,0002, khoảng chứa 0) và MLP tăng cường trên 3a en (+0,0070 và
+    +0,0021, khoảng không chứa 0).
+  - Sau hiệu chỉnh, mọi model vẫn có Brier ≥ 0,17 trên mọi lát 3a/3b (thấp nhất: Platt của MLP E-PhishGen trên 3a en, 0,171).
+  - Tỷ lệ lớp của 3a/3b (khoảng một nửa là phishing) khác v6 (16,6%), và nguồn cũng khác. Vì vậy số 3a/3b gộp cả lệch
+    tỷ lệ lớp lẫn lệch nguồn. Chúng không chứng minh rằng hiệu chỉnh fit trên v6 chuyển được sang dữ liệu khác; chỉ dùng
+    để chẩn đoán.
+- Isotonic là hàm bậc thang nên gộp nhiều điểm thành bằng nhau, và ROC-AUC có thể giảm trên 3a/3b: MLP IAP 3a en
+  0,781 → 0,746, DistilBERT 3b rephrased 0,527 → 0,485 và manual_seed 0,556 → 0,518. Log loss tăng khi isotonic trả
+  đúng 0 hoặc 1 cho nhãn sai (DistilBERT 3b manual_seed 4,84 → 7,82, rephrased 5,05 → 9,08), dù Brier và ECE giảm.
+  ΔROC-AUC và Δlog loss chỉ là ước lượng điểm, không có khoảng tin cậy.
+- Một seed train mỗi model, một run; mỗi khoảng tính riêng cho từng ô, không hiệu chỉnh so sánh bội. Số 3a/3b mang theo
+  các lưu ý của run 3a/3b. Không đặt các số này cạnh số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1836,6 +1948,9 @@ ngày, 387 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 457 gi
 ô `results.csv` và TN/FP/FN/TP tính lại, định tuyến theo byte `.eml` (member envelope không có From đi ngưỡng 2), tính
 lại độc lập điểm bản sao validation và ngưỡng 2, tính lại giá trị `transformed_test.csv`, dòng validation biến đổi lỗi,
 và baseline đóng băng bằng `evaluation_results.csv`.
+Cũng ngày 4/12/2026, sau khi thêm `tests/test_calibration.py` (16 test lúc đó, 19 sau bản vá review cùng ngày, khoảng 15 giây: Brier/ECE/log loss so với tính tay,
+bin rỗng, lát một lớp, Platt/isotonic chỉ fit trên validation, mọi dòng từ chối của spec trên thế giới tổng hợp), 403
+test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 370 giây với `.venv` ở gốc.
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
