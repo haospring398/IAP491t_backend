@@ -198,3 +198,11 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-calibration.md`
   summary: The AGENTS.md calibration entry's phrase "all plus each dataset_ablation group, all single-class" reads as if slice all were single-class.
   evidence: Only the per-dataset-group v6 slices are single-class; blind review.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-bountakas-baseline.md`
+  summary: The AGENTS.md Bountakas bullet omits the spec's never-edit file list and that torch/transformers/nltk/gensim are root .venv packages outside requirements.txt.
+  evidence: Other phase bullets (4a, augmentation, calibration) carry both statements; the Bountakas bullet added in this change has neither.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-bountakas-baseline.md`
+  summary: download_bountakas_resources.write_manifest provenance (kept retrieved/method on re-run) and main() exit codes 1/2 have no tests.
+  evidence: tests/test_bountakas_baseline.py never reads manifest content or calls dlb.main; pinned size/SHA-256 integrity is tested, so only provenance metadata and exit codes could regress silently.

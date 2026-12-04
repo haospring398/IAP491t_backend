@@ -40,10 +40,12 @@ PhishingEmailDetection/
 ├── group_importance.py       # độ quan trọng hoán vị theo nhóm feature của IAP trên test v6, tương phản biến thể 3a/3b
 ├── augment_training.py       # train IAP trên email bỏ header/bỏ link (export mới) và so với run đóng băng
 ├── calibration.py            # reliability, Brier, ECE của 5 detector trên test v6 và 3a/3b; Platt/isotonic fit trên validation v6
+├── download_bountakas_resources.py  # tải + kiểm bert-base-cased và dữ liệu NLTK (commit ghim) về external/
+├── bountakas_baseline.py     # baseline Bountakas et al. (ARES 2021): TF-IDF/Word2Vec/BERT × LR/DT/RF/GBT/NB trên split v6
 ├── benchmarks/               # số liệu tham chiếu từ bài báo (bảng 2 của E-PhishGen)
 ├── artifact_store.py         # xác minh/publish run cũ trong dumped_models/classification/runs/
 ├── requirements.txt
-├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py, test_augment_training.py, test_calibration.py
+├── tests/                    # test_pipeline.py, test_evaluate.py, test_shap.py, test_dataset_ablation.py, test_ephishgen.py, test_ephishgen_iap.py, test_ephishgen_ablation.py, test_ephishllm_external.py, test_distilbert_baseline.py, test_deployment_cost.py, test_group_importance.py, test_augment_training.py, test_calibration.py, test_bountakas_baseline.py
 ├── docs/                     # DATA_PIPELINE_REVIEW.md, IAP_Web_Application_Plan.md
 ├── Dataset/                  # dữ liệu gốc (git bỏ qua, trừ README của từng nguồn)
 ├── runs/                     # kết quả từng lần train/đánh giá, mỗi lần một thư mục runs/<YYYY-MM-DD_mô-tả>
@@ -1888,6 +1890,150 @@ Test v6, lát all (n 78.398, 16,6% phishing, 67.009 cụm), khoảng 95% bootstr
 - Một seed train mỗi model, một run; mỗi khoảng tính riêng cho từng ô, không hiệu chỉnh so sánh bội. Số 3a/3b mang theo
   các lưu ý của run 3a/3b. Không đặt các số này cạnh số chép từ bài báo.
 
+## Baseline Bountakas et al. (ARES 2021) trên split v6 (`bountakas_baseline.py`)
+
+Spec `_bmad-output/implementation-artifacts/spec-bountakas-baseline.md`. Báo cáo có trích baseline NLP × ML kinh điển
+chỉ đọc body của P. Bountakas, K. Koutroumpouchos, C. Xenakis, "A Comparison of Natural Language Processing and
+Machine Learning Methods for Phishing Email Detection", ARES 2021 (doi 10.1145/3465481.3469205): TF-IDF / Word2Vec /
+BERT × LR, DT, RF, GBT, NB. Script này cài lại quy trình đó trên **đúng** split v6, rồi so tổ hợp được chọn với MLP
+IAP và DistilBERT trên cùng các dòng test. Mã được viết lại từ mô tả của bài báo (mục 3.2–3.6) bằng sklearn, gensim và
+transformers. Không sao chép hay dịch mã của repo tác giả
+(`KostasKoutrou/Text_Phishing_Email_ML_Classification`, GPL-3.0). Phạm vi chỉ là baseline trên split v6; tái lập trên
+bộ Nazario 2015–2020 + Enron của bài báo (nếu làm) sẽ là spec riêng. Chạy bằng `.venv` ở gốc, cần CUDA cho BERT.
+
+```powershell
+.venv/Scripts/python.exe download_bountakas_resources.py
+.venv/Scripts/python.exe bountakas_baseline.py --output runs/<YYYY-MM-DD>_bountakas [--workers 8]
+```
+
+- **Tài nguyên ghim** (`download_bountakas_resources.py`, vào `external/` mà git bỏ qua): `external/bert-base-cased/`
+  gồm 5 file (`config.json`, `vocab.txt`, `tokenizer.json`, `tokenizer_config.json`, `model.safetensors`, không pickle)
+  của `google-bert/bert-base-cased` tại commit `cd5ef92a9fb2f889e972770a36d4ed042daf221e`. SHA-256 của
+  `model.safetensors` là oid LFS do huggingface.co công bố; 4 file nhỏ khớp git blob SHA-1 của API lúc ghim.
+  `external/nltk_data/` gồm `corpora/wordnet.zip`, `corpora/omw-1.4.zip` và
+  `taggers/averaged_perceptron_tagger_eng.zip` (bản JSON) của `nltk/nltk_data` tại commit gh-pages
+  `550b6625bcef1f2abff2ff770a5a0d272c9c6b2a`; SHA-256 trùng `sha256_checksum` trong `index.xml` của commit đó. NLTK đọc
+  thẳng các file zip, không giải nén. File đã có được kiểm lại offline và không gửi request nào. File lạ trong hai thư
+  mục (ví dụ `pytorch_model.bin`) bị từ chối. Mỗi lần chạy, `bountakas_baseline.py` kiểm lại cả hai thư mục; sai một
+  file thì exit 2 và không ghi gì. `nltk.data.path` chỉ trỏ vào `external/nltk_data`.
+- **Văn bản**: trường `text` (chỉ body, như bài báo) của `fields_<split>.jsonl.gz` trong run 1b
+  (`runs/2026-11-24_ephishgen_tfidf`, hash ghim trong manifest 1b). RecordId và số dòng của cả 3 file được kiểm so với
+  metadata export trước khi ghi gì; nhãn lấy từ export.
+- **Tiền xử lý** (bài báo mục 3.3): bỏ khối `script`/`style`, chú thích và thẻ HTML rồi giải mã thực thể (thẻ = tên
+  thẻ theo sau là khoảng trắng, `/` hoặc `>`, trên một dòng, nên `<http://...>` hay `<user@host>` trong văn bản thuần
+  được giữ lại cho bước thay URL); chuyển chữ thường; thay URL (`http://`, `https://`, `ftp://`, `www.`) bằng token `urltoken`; token = chuỗi a–z liên tiếp; bỏ stop
+  word (danh sách tiếng Anh đầy đủ của NLTK 3.10.3, `preprocess.NLTK_ENGLISH_STOPWORDS`); gắn từ loại bằng
+  `PerceptronTagger`; lemmatize bằng WordNet theo từ loại (J→a, V→v, N→n, R→r, còn lại là danh từ). Bước này chạy song
+  song (`--workers`, mặc định min(8, số CPU − 1)); số worker không đổi kết quả. Body không còn token a–z nào vẫn giữ
+  dòng: vector TF-IDF và Word2Vec bằng 0, BERT nhận `[CLS] [SEP]`.
+- **Đặc trưng**: TF-IDF = đếm token băm vào 500 cột (MurmurHash3 32-bit seed 42, như Spark ML HashingTF) nhân IDF học
+  trên train, log((m + 1)/(df + 1)), bằng 0 khi df < 2. Word2Vec = gensim skip-gram, hierarchical softmax (negative 0),
+  100 chiều, cửa sổ 5, min count 5, 1 epoch, seed 42, một worker, `sample=0`, câu train cắt từng đoạn 1.000 token; chỉ
+  train trên train. Vector văn bản = trung bình vector của các từ có trong vocab, không có từ nào thì vector 0. BERT =
+  `bert-base-cased` đóng băng trên văn bản đã làm sạch, lấy trung bình embedding lớp cuối theo attention mask trên 512
+  token đầu (gồm cả `[CLS]`/`[SEP]`), fp16 autocast trên CUDA.
+- **Classifier** (siêu tham số của bài báo, mục 3.6; seed 42): LR `C=inf` (không phạt), `max_iter=10`, lbfgs; DT độ
+  sâu 5; RF 20 cây, độ sâu 5; GBT 5 vòng, độ sâu 3, learning rate 0,1, log loss; NB multinomial, smoothing 1,0. Trên
+  Word2Vec/BERT, NB nhận đặc trưng qua `MinMaxScaler(clip=True)` fit trên train. Mỗi tổ hợp trong 15 tổ hợp được fit một
+  lần trên train.
+- **Chỉ validation chọn**: ngưỡng của từng tổ hợp bằng `evaluate.select_threshold` (precision validation ≥ 0,9), tổ hợp
+  bằng `evaluate.validation_rank`. Test được chấm một lần, ở ngưỡng validation (số chính) và ở 0,5 (ngưỡng của bài
+  báo, chỉ để chẩn đoán).
+- **Đối tác trên cùng 78.398 dòng test**: MLP của IAP (`runs/2026-11-08_baseline_v6_local`, chấm lại trên
+  `data_X_test` ở ngưỡng `run_manifest`; TN/FP/FN/TP phải bằng `evaluation_results.csv` của run đó) và DistilBERT
+  (`runs/2026-12-01_distilbert`: `test_scores.csv.gz` cột `DistilBERT` ở ngưỡng trong `run_config.json`; run phải
+  `complete`, file khớp `outputs_sha256`, TN/FP/FN/TP phải bằng `evaluation_results.csv` của nó).
+  `paired_tests.csv`: tổ hợp được chọn − đối tác cho ROC-AUC, AP, Recall, FPR, khoảng 95% từ 1.000 lần bootstrap cặp
+  theo cụm `_group` (seed 0, `block_ablation.cluster_weights`/`WeightedArm`) và p McNemar chính xác
+  (`block_ablation.mcnemar_exact`).
+- **Kiểm trước khi ghi bất kỳ file nào** (exit 2): `--output` phải mới hoặc rỗng (không chạy tiếp), tài nguyên khớp
+  ghim, hash metadata export, manifest 1b hoàn tất và fields khớp hash, fields thẳng hàng RecordId, mọi artifact IAP khớp
+  `run_manifest`, ma trận nhầm lẫn của hai đối tác bằng bản đã lưu, RecordId/nhãn của đối tác đúng như export, có CUDA
+  (`--allow-cpu` chỉ cho test). Script tự chạy lại dưới `PYTHONHASHSEED=0`, vì gensim khởi tạo vector bằng `hash()`.
+  `run_config.json` ghi đường dẫn và hash mọi đầu vào, ghim tài nguyên, siêu tham số, thiết bị, hash code (script, các
+  module dự án mà nó import), phiên bản thư viện, thống kê tiền xử lý/đặc trưng, thời gian từng bước và danh sách độ lệch
+  so với bài báo (`deviations`).
+
+| File | Nội dung |
+| --- | --- |
+| `validation_results.csv` | 15 tổ hợp: ngưỡng/precision/recall/F2 từ `select_threshold`, AP và ROC-AUC validation, số liệu ở 0,5, số ConvergenceWarning, thời gian fit, `Selected-on-validation` (cảnh báo khác khi fit nằm trong `run_config.json` → `fits` → `other_warnings`) |
+| `evaluation_results.csv` | 15 tổ hợp × `Threshold-rule` (`validation`, `0.5`): số liệu test của `evaluate.classification_metrics` |
+| `evaluation_by_source.csv` | Như trên, theo `Source` của test |
+| `paired_tests.csv` | Tổ hợp được chọn − MLP IAP và − DistilBERT (ROC-AUC, AP, Recall, FPR; CI bootstrap cụm; McNemar) |
+| `validation_scores.csv.gz`, `test_scores.csv.gz` | `RecordId`, `Source`, `Class` và xác suất lớp dương của 15 tổ hợp trên validation (để kiểm lại ngưỡng và lựa chọn) và trên test |
+| `run_config.json` | Cấu hình, trạng thái (`running`, `complete`, `refused`, `failed`), thống kê, tổ hợp và ngưỡng được chọn, hash output, `deviations` |
+
+**Run tham chiếu `runs/2026-12-04_bountakas_r2`** (4/12/2026, khoảng 73 phút trên i7-11800H và RTX 3060 Laptop:
+tiền xử lý 8 worker 33 phút, TF-IDF 2,2 phút, Word2Vec 10 phút, BERT 18 phút, 15 classifier 7,6 phút; `status:
+complete`, `code_changed_during_run` rỗng, log `runs/2026-12-04_bountakas_r2.log`). Run này thay thế
+`runs/2026-12-04_bountakas`: output của run cũ khác vì nó chạy trước bản vá thẻ HTML (URL nằm trong ngoặc nhọn như
+`<http://...>` bị xoá cùng "thẻ") và không có `validation_scores.csv.gz`. Không bao giờ sửa run cũ đó. Tiền xử lý:
+trung vị 80–84 token/email, trung bình 533–557 (đuôi rất dài); 3.155 email train, 1.097 validation, 1.082 test không
+còn token nào; email có `urltoken`: 66.251 train, 22.899 validation, 22.423 test. Vocab Word2Vec 672.818 từ. BERT cắt
+ở 512 token 11,3–12,2% email. Mỗi LR có đúng một ConvergenceWarning; không có cảnh báo nào khác khi fit
+(`other_warnings` rỗng). Hai đối tác cho đúng TN/FP/FN/TP đã lưu (MLP IAP 63.854/1.496/30/13.018, DistilBERT
+63.831/1.519/20/13.028).
+
+Validation (78.662 dòng, 12.824 dương) và test (78.398 dòng, 13.048 dương) của cả 15 tổ hợp. Ngưỡng là ngưỡng
+validation; cột cuối là recall/FPR test ở 0,5 (chẩn đoán). `*` = không đạt precision 0,9 trên validation (ngưỡng theo
+F2):
+
+| Tổ hợp | Ngưỡng | AP val | Precision / Recall val | Precision test | Recall test | FPR test | ROC-AUC test | AP test | FN | FP | Recall/FPR ở 0,5 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TF-IDF/LR | 0,489 | 0,642 | 0,900 / 0,358 | 0,912 | 0,369 | 0,0071 | 0,833 | 0,656 | 8.230 | 464 | 0,355 / 0,0055 |
+| TF-IDF/DT | 0,917 | 0,496 | 0,971 / 0,085 | 0,957 | 0,075 | 0,0007 | 0,795 | 0,507 | 12.067 | 44 | 0,318 / 0,0166 |
+| TF-IDF/RF | 0,274 | 0,705 | 0,900 / 0,362 | 0,897 | 0,383 | 0,0088 | 0,895 | 0,717 | 8.049 | 572 | 0,085 / 0,0003 |
+| TF-IDF/GBT | 0,316 | 0,522 | 0,908 / 0,214 | 0,892 | 0,200 | 0,0048 | 0,809 | 0,530 | 10.437 | 316 | 0,046 / 0,0002 |
+| TF-IDF/NB * | 2,9e-26 | 0,472 | 0,198 / 0,921 | 0,203 | 0,925 | 0,7248 | 0,734 | 0,489 | 976 | 47.368 | 0,315 / 0,0326 |
+| **Word2Vec/LR** (chọn) | 0,654 | 0,879 | 0,900 / 0,677 | 0,900 | 0,666 | 0,0148 | 0,964 | 0,879 | 4.354 | 968 | 0,739 / 0,0258 |
+| Word2Vec/DT | 0,780 | 0,782 | 0,916 / 0,557 | 0,915 | 0,532 | 0,0099 | 0,926 | 0,782 | 6.108 | 645 | 0,626 / 0,0156 |
+| Word2Vec/RF | 0,381 | 0,850 | 0,901 / 0,670 | 0,906 | 0,658 | 0,0136 | 0,951 | 0,854 | 4.458 | 890 | 0,535 / 0,0060 |
+| Word2Vec/GBT | 0,310 | 0,790 | 0,901 / 0,555 | 0,906 | 0,530 | 0,0109 | 0,921 | 0,791 | 6.138 | 714 | 0,165 / 0,0005 |
+| Word2Vec/NB * | 0,169 | 0,669 | 0,488 / 0,844 | 0,493 | 0,831 | 0,1704 | 0,917 | 0,684 | 2.209 | 11.134 | 0,000 / 0,0000 |
+| BERT/LR | 0,716 | 0,806 | 0,900 / 0,494 | 0,911 | 0,452 | 0,0088 | 0,922 | 0,802 | 7.148 | 573 | 0,629 / 0,0252 |
+| BERT/DT | 0,870 | 0,622 | 0,917 / 0,247 | 0,946 | 0,224 | 0,0026 | 0,821 | 0,618 | 10.125 | 167 | 0,415 / 0,0142 |
+| BERT/RF | 0,297 | 0,742 | 0,900 / 0,515 | 0,902 | 0,512 | 0,0111 | 0,893 | 0,749 | 6.372 | 728 | 0,321 / 0,0037 |
+| BERT/GBT | 0,311 | 0,614 | 0,902 / 0,343 | 0,915 | 0,312 | 0,0058 | 0,793 | 0,610 | 8.978 | 379 | 0,058 / 0,0000 |
+| BERT/NB * | 0,088 | 0,381 | 0,285 / 0,843 | 0,288 | 0,835 | 0,4118 | 0,748 | 0,372 | 2.156 | 26.914 | 0,099 / 0,0178 |
+
+So sánh trên cùng các dòng test (mỗi arm ở ngưỡng validation của nó; `Delta` = Word2Vec/LR − đối tác):
+
+| Đối tác | Recall (Δ, CI 95%) | FPR (Δ, CI 95%) | ROC-AUC (Δ, CI 95%) | AP (Δ, CI 95%) | Chỉ W2V/LR đúng / chỉ đối tác đúng |
+| --- | --- | --- | --- | --- | --- |
+| MLP IAP (0,9977 / 0,0229 / 0,99945 / 0,9977) | −0,331 [−0,364; −0,296] | −0,0081 [−0,0107; −0,0049] | −0,0358 [−0,0395; −0,0319] | −0,119 [−0,137; −0,097] | 1.288 / 5.084 |
+| DistilBERT (0,9985 / 0,0232 / 0,99974 / 0,9989) | −0,332 [−0,365; −0,296] | −0,0084 [−0,0109; −0,0055] | −0,0361 [−0,0398; −0,0321] | −0,120 [−0,138; −0,098] | 1.252 / 5.035 |
+
+- Validation chọn **Word2Vec/LR** (recall validation 0,677 ở precision 0,900). Bài báo cũng thấy Word2Vec/LR tốt nhất
+  trên bộ mất cân bằng của họ. Trên test, tổ hợp này bỏ sót 4.354 trong 13.048 email phishing (recall 0,666), so với
+  30 của MLP IAP và 20 của DistilBERT. FPR thấp hơn (0,0148 so với 0,0229/0,0232) vì ngưỡng chọn trên validation dừng ở
+  recall thấp hơn nhiều. Về xếp hạng (ROC-AUC 0,964, AP 0,879) nó kém xa cả hai; mọi khoảng tin cậy không chứa 0.
+  McNemar p dưới giới hạn số thực (in ra 0) với cả hai đối tác.
+- Theo nhóm nguồn, tỷ lệ gắn cờ của Word2Vec/LR ở ngưỡng validation: nazario 0,772, phishing_pot 0,760, epvme 0,634,
+  malspam 0,452 (recall); FPR trec 0,022, spamassassin 0,016, enron 0,013, ceas 0,012, ling 0,011. Email có vector 0
+  (không còn token nào trong vocab; 1.098 dòng test) đều nhận cùng điểm 0,764 (chỉ hệ số chặn), cao hơn ngưỡng 0,654,
+  nên bị gắn cờ hết: 914 phishing (chủ yếu EPVME 646, malspam 161; 914 trong 8.694 TP) và 184 email hợp lệ (184 trong
+  968 FP).
+- Ở ngưỡng 0,5 của bài báo, Word2Vec/LR cho recall 0,739, FPR 0,0258; điểm làm việc khác, xếp hạng không đổi.
+- NB không đạt precision 0,9 trên validation với cả ba bộ đặc trưng, nên ngưỡng rơi về nhánh F2 của
+  `evaluate.select_threshold`. Kết quả là ngưỡng rất thấp và gắn cờ quá nhiều: FPR test TF-IDF/NB 0,725, BERT/NB 0,412,
+  Word2Vec/NB 0,170 (recall 0,925 / 0,835 / 0,831). Ở 0,5, Word2Vec/NB không gắn cờ email nào. Điều này là hệ quả của
+  cách chọn ngưỡng chung của benchmark trên điểm NB lệch, không phải lỗi dữ liệu.
+- Cài lại này yếu hơn nhiều so với kết quả bài báo báo cáo trên bộ dữ liệu nhỏ của họ. Có nhiều lý do có thể: dữ liệu
+  v6 lớn và đa nguồn hơn, LR chỉ 10 vòng lbfgs không chuẩn hoá (ConvergenceWarning ở cả 3 bộ đặc trưng), TF-IDF chỉ 500
+  cột băm, cây nông, không chọn đặc trưng. Run này không tách được các nguyên nhân đó.
+- **Độ lệch so với bài báo** (đầy đủ trong `run_config.json` → `deviations`): dữ liệu là split v6 (có validation) thay
+  vì Nazario 2015–2020 + Enron 80:20; body lấy từ lần đọc lại 1b thay vì bộ parse của tác giả; sklearn/gensim/
+  transformers thay cho Apache Spark (Spark ML, Spark NLP); không dùng chọn đặc trưng chi-square (bài báo không nêu số
+  đặc trưng, run mặc định của tác giả không dùng); danh sách stop word NLTK 3.10.3 đầy đủ và token URL `urltoken` (bài
+  báo không nêu); TF-IDF theo công thức Spark HashingTF/IDF (đếm thô, log((m+1)/(df+1))) thay vì TF chuẩn hoá và
+  log(n/df) của phương trình 2–3; Word2Vec `sample=0`, câu cắt 1.000 token, vector văn bản chỉ lấy trung bình trên từ có
+  trong vocab (Spark chia cho mọi token); BERT: model, độ dài, cách gộp và fp16 do spec chọn (bài báo không nêu), GPU
+  không tất định; LR lbfgs không chuẩn hoá nội bộ như Spark; DT/RF/GBT chia theo giá trị chính xác thay vì maxBins
+  32/16 của Spark, RF `max_features="sqrt"`; NB trên embedding kẹp validation/test về [0, 1]; ngưỡng validation là số
+  chính, 0,5 chỉ để chẩn đoán; một seed (42); `omw-1.4` được ghim theo quyết định nhưng NLTK 3.10.3 không đọc nó khi
+  lemmatize tiếng Anh.
+- Đây là kết quả trong cùng phân phối, một seed. Không đặt các số này chung bảng với số chép từ bài báo.
+
 ## Giới hạn cần biết
 
 - **Mỗi nguồn chỉ chứa một lớp.** Ví dụ Enron toàn email hợp lệ, Nazario toàn phishing. Model có thể học "nguồn" thay vì "phishing", nên hãy xem `evaluation_by_source.csv` chứ đừng chỉ nhìn F1 tổng.
@@ -1951,6 +2097,11 @@ và baseline đóng băng bằng `evaluation_results.csv`.
 Cũng ngày 4/12/2026, sau khi thêm `tests/test_calibration.py` (16 test lúc đó, 19 sau bản vá review cùng ngày, khoảng 15 giây: Brier/ECE/log loss so với tính tay,
 bin rỗng, lát một lớp, Platt/isotonic chỉ fit trên validation, mọi dòng từ chối của spec trên thế giới tổng hợp), 403
 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 370 giây với `.venv` ở gốc.
+Cũng ngày 4/12/2026, sau khi thêm `tests/test_bountakas_baseline.py` (25 test lúc đó, 28 sau bản vá review cùng ngày, khoảng 16 giây: luật tiền xử lý với bộ
+gắn từ loại/lemmatizer giả, một test dùng dữ liệu NLTK thật nếu đã tải, TF-IDF băm và IDF, vector Word2Vec rỗng,
+siêu tham số, chọn chỉ trên validation, mọi dòng từ chối của spec trên thế giới tổng hợp với BERT tí hon trên CPU),
+431 test chạy, đạt hết trừ 1 bị bỏ qua (QR), khoảng 445 giây với `.venv` ở gốc (chạy song song với
+`runs/2026-12-04_bountakas`, run đã bị thay bằng `runs/2026-12-04_bountakas_r2`).
 
 Tài liệu khác: [docs/DATA_PIPELINE_REVIEW.md](docs/DATA_PIPELINE_REVIEW.md). Upstream còn nhắc
 `SPECIALIST_PIPELINE.md` và `PIPELINE_VALIDATION.md` nhưng chưa công bố hai file này.
